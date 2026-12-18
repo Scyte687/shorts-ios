@@ -55,47 +55,33 @@ struct SettingsView: View {
 private struct TubeHausPairingSection: View {
     private let client = TubeHausClient()
 
-    @State private var pairedUser: String? = TubeHausClient.storedUser
-    @State private var isPaired = TubeHausClient.loadToken() != nil
+    @State private var pairedUser: String?
+    @State private var isPaired = false
     @State private var pendingCode: String?
     @State private var pendingPath: String?
     @State private var statusText: String?
     @State private var isWorking = false
 
+    private var pairedStatusText: String {
+        if let pairedUser {
+            return "Vinculado como \(pairedUser)"
+        }
+        return "Vinculado"
+    }
+
+    private var pendingURL: URL? {
+        guard let pendingPath else { return nil }
+        return URL(string: pendingPath, relativeTo: TubeHausClient.baseURL)?.absoluteURL
+    }
+
     var body: some View {
         Section {
             if isPaired {
-                LabeledContent("Estado", value: "Vinculado\(pairedUser.map { " como \($0)" } ?? "")")
-                Button("Desvincular", role: .destructive) {
-                    TubeHausClient.clearToken()
-                    isPaired = false
-                    pairedUser = nil
-                    statusText = nil
-                }
-            } else if let pendingPath {
-                Text("Aprueba el acceso en tu navegador: abre el enlace y acepta el emparejamiento de «Shorts».")
-                if let url = URL(string: pendingPath, relativeTo: TubeHausClient.baseURL)?.absoluteURL {
-                    Link(url.absoluteString, destination: url)
-                        .font(.footnote)
-                }
-                if let pendingCode {
-                    LabeledContent("Código", value: pendingCode)
-                }
-                HStack {
-                    ProgressView()
-                    Text("Esperando la aprobación…")
-                        .foregroundStyle(.secondary)
-                }
-                Button("Cancelar", role: .cancel) {
-                    pendingCode = nil
-                    pendingPath = nil
-                    statusText = nil
-                }
+                pairedBranch
+            } else if pendingPath != nil {
+                pendingBranch
             } else {
-                Button("Vincular con TubeHaus") {
-                    Task { await startPairing() }
-                }
-                .disabled(isWorking)
+                unpairedBranch
             }
             if let statusText {
                 Text(statusText)
@@ -107,6 +93,51 @@ private struct TubeHausPairingSection: View {
         } footer: {
             Text("El «Para ti» de YouTube sale del motor de Shorts de TubeHaus. Sin vínculo, el feed cae al de sousvide y la app sigue funcionando.")
         }
+        .onAppear {
+            pairedUser = TubeHausClient.storedUser
+            isPaired = TubeHausClient.loadToken() != nil
+        }
+    }
+
+    @ViewBuilder
+    private var pairedBranch: some View {
+        LabeledContent("Estado", value: pairedStatusText)
+        Button("Desvincular", role: .destructive) {
+            TubeHausClient.clearToken()
+            isPaired = false
+            pairedUser = nil
+            statusText = nil
+        }
+    }
+
+    @ViewBuilder
+    private var pendingBranch: some View {
+        Text("Aprueba el acceso en tu navegador: abre el enlace y acepta el emparejamiento de «Shorts».")
+        if let pendingURL {
+            Link(pendingURL.absoluteString, destination: pendingURL)
+                .font(.footnote)
+        }
+        if let pendingCode {
+            LabeledContent("Código", value: pendingCode)
+        }
+        HStack {
+            ProgressView()
+            Text("Esperando la aprobación…")
+                .foregroundStyle(.secondary)
+        }
+        Button("Cancelar", role: .cancel) {
+            pendingCode = nil
+            pendingPath = nil
+            statusText = nil
+        }
+    }
+
+    @ViewBuilder
+    private var unpairedBranch: some View {
+        Button("Vincular con TubeHaus") {
+            Task { await startPairing() }
+        }
+        .disabled(isWorking)
     }
 
     private func startPairing() async {
