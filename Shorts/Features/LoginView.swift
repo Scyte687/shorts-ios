@@ -87,7 +87,7 @@ struct LoginView: View {
             instanceInfo = try await session.login(
                 instance: instance,
                 username: username,
-                password: <redacted>
+                password: password
             )
         } catch let error as SousVideError {
             errorMessage = error.userMessage
