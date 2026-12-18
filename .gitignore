@@ -1,0 +1,12 @@
+# Proyecto generado por XcodeGen (ver project.yml); no se versiona.
+/SousVide.xcodeproj/
+
+# Salidas de compilación
+/build/
+DerivedData/
+*.ipa
+
+# Xcode / macOS
+xcuserdata/
+*.xcuserstate
+.DS_Store

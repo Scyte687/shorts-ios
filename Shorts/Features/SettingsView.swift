@@ -1,0 +1,227 @@
+import SwiftUI
+
+/// Ajustes: el encaje por defecto, el vínculo con TubeHaus (el
+/// feed de Shorts), el puente de Instagram y la cuenta de sousvide.
+struct SettingsView: View {
+    @EnvironmentObject private var session: SessionStore
+    @AppStorage("fillModeDefault") private var fillModeDefaultRaw = FillMode.fill.rawValue
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("Al abrir un short", selection: $fillModeDefaultRaw) {
+                        Text("Llenar la pantalla").tag(FillMode.fill.rawValue)
+                        Text("Encajar completo").tag(FillMode.fit.rawValue)
+                    }
+                } header: {
+                    Text("Reproducción")
+                } footer: {
+                    Text("«Llenar» recorta el video como en X, sin franjas. «Encajar» lo enseña entero sobre su propio fondo borroso. Puedes cambiarlo en cada video desde el riel de acciones.")
+                }
+
+                TubeHausPairingSection()
+
+                BridgeSection()
+
+                Section("Cuenta de sousvide") {
+                    LabeledContent("Instancia", value: session.instanceURLString)
+                    if let user = session.user {
+                        LabeledContent("Usuario", value: user.shownName)
+                    }
+                    Button("Cerrar sesión", role: .destructive) {
+                        Task { await session.logout() }
+                    }
+                }
+
+                Section("Acerca de") {
+                    LabeledContent(
+                        "Versión",
+                        value: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—")
+                    )
+                    Text("Shorts se alimenta de tus servidores: el feed sale de TubeHaus, la reproducción y los comentarios de sousvide, y los Reels del puente de Instagram de tu cuenta secundaria.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("Ajustes")
+        }
+    }
+}
+
+/// El vínculo con TubeHaus: el emparejamiento de apps (start →
+/// Enrique aprueba en su navegador → poll adopta el token de 30
+/// días), el mismo flujo que usa la app TubeHaus Music.
+private struct TubeHausPairingSection: View {
+    private let client = TubeHausClient()
+
+    @State private var pairedUser: String? = TubeHausClient.storedUser
+    @State private var isPaired = TubeHausClient.loadToken() != nil
+    @State private var pendingCode: String?
+    @State private var pendingPath: String?
+    @State private var statusText: String?
+    @State private var isWorking = false
+
+    var body: some View {
+        Section {
+            if isPaired {
+                LabeledContent("Estado", value: "Vinculado\(pairedUser.map { " como \($0)" } ?? "")")
+                Button("Desvincular", role: .destructive) {
+                    TubeHausClient.clearToken()
+                    isPaired = false
+                    pairedUser = nil
+                    statusText = nil
+                }
+            } else if let pendingPath {
+                Text("Aprueba el acceso en tu navegador: abre el enlace y acepta el emparejamiento de «Shorts».")
+                if let url = URL(string: pendingPath, relativeTo: TubeHausClient.baseURL)?.absoluteURL {
+                    Link(url.absoluteString, destination: url)
+                        .font(.footnote)
+                }
+                if let pendingCode {
+                    LabeledContent("Código", value: pendingCode)
+                }
+                HStack {
+                    ProgressView()
+                    Text("Esperando la aprobación…")
+                        .foregroundStyle(.secondary)
+                }
+                Button("Cancelar", role: .cancel) {
+                    pendingCode = nil
+                    pendingPath = nil
+                    statusText = nil
+                }
+            } else {
+                Button("Vincular con TubeHaus") {
+                    Task { await startPairing() }
+                }
+                .disabled(isWorking)
+            }
+            if let statusText {
+                Text(statusText)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("TubeHaus (el feed de Shorts)")
+        } footer: {
+            Text("El «Para ti» de YouTube sale del motor de Shorts de TubeHaus. Sin vínculo, el feed cae al de sousvide y la app sigue funcionando.")
+        }
+    }
+
+    private func startPairing() async {
+        isWorking = true
+        statusText = nil
+        defer { isWorking = false }
+        do {
+            let start = try await client.pairStart(name: "Shorts")
+            pendingCode = start.code
+            pendingPath = start.path
+            await poll(code: start.code)
+        } catch {
+            statusText = ShortsFeedModel.message(for: error)
+        }
+    }
+
+    private func poll(code: String) async {
+        // Sondeo tranquilo mientras el formulario vive: la
+        // aprobación es un gesto suyo en el navegador.
+        for _ in 0..<60 {
+            guard pendingCode == code else { return }
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard pendingCode == code else { return }
+            do {
+                switch try await client.pairPoll(code: code) {
+                case .waiting:
+                    continue
+                case .expired:
+                    pendingCode = nil
+                    pendingPath = nil
+                    statusText = "El código expiró sin aprobarse. Vuelve a intentarlo."
+                    return
+                case .paired(let token, let user):
+                    TubeHausClient.saveToken(token, user: user)
+                    isPaired = true
+                    pairedUser = user
+                    pendingCode = nil
+                    pendingPath = nil
+                    statusText = "Vinculado. El «Para ti» ya sale de TubeHaus."
+                    return
+                }
+            } catch {
+                continue
+            }
+        }
+        if pendingCode == code {
+            pendingCode = nil
+            pendingPath = nil
+            statusText = "Se acabó la espera sin aprobación. Vuelve a intentarlo."
+        }
+    }
+}
+
+/// El puente de Instagram: su URL y su token, y la comprobación de
+/// su estado. El login NO vive aquí: se hace con el formulario de
+/// un solo uso en el propio CT del puente.
+private struct BridgeSection: View {
+    @State private var urlText: String = BridgeSettings.baseURLString
+    @State private var tokenText: String = BridgeSettings.token
+    @State private var statusText: String?
+    @State private var isChecking = false
+
+    var body: some View {
+        Section {
+            TextField("URL del puente", text: $urlText)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+                .onSubmit { BridgeSettings.baseURLString = urlText }
+            SecureField("Token del puente", text: $tokenText)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .onSubmit { BridgeSettings.token = tokenText }
+            Button {
+                BridgeSettings.baseURLString = urlText
+                BridgeSettings.token = tokenText
+                Task { await check() }
+            } label: {
+                HStack {
+                    Text("Guardar y comprobar")
+                    if isChecking { ProgressView() }
+                }
+            }
+            .disabled(isChecking)
+            if let statusText {
+                Text(statusText)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("Instagram (puente)")
+        } footer: {
+            Text("El puente vive en su propio CT (igbridge, 10.5.6.239) con la sesión de tu cuenta secundaria. El inicio de sesión se hace con su formulario web de un solo uso, no desde la app.")
+        }
+    }
+
+    private func check() async {
+        isChecking = true
+        defer { isChecking = false }
+        do {
+            let status = try await BridgeClient().status()
+            switch status.state {
+            case "ready":
+                statusText = "Puente listo\(status.username.map { " · sesión de @\($0)" } ?? "")."
+            case "no_session":
+                statusText = "El puente responde, pero aún no tiene sesión: falta el login de un solo uso."
+            case "checkpoint":
+                statusText = "Meta está pidiendo un código de verificación en la cuenta secundaria."
+            case "session_expired":
+                statusText = "La sesión del puente caducó: hay que repetir el login."
+            default:
+                statusText = "Estado del puente: \(status.state). \(status.detail ?? "")"
+            }
+        } catch {
+            statusText = (error as? BridgeError)?.userMessage ?? error.localizedDescription
+        }
+    }
+}

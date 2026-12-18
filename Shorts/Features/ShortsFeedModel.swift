@@ -1,0 +1,240 @@
+import Foundation
+
+enum FillMode: String {
+    case fill
+    case fit
+
+    var isFill: Bool { self == .fill }
+}
+
+/// El modelo de una lista de shorts (Para ti / Siguiendo / una
+/// búsqueda): páginas de la fuente, deduplicación, «vistos» una sola
+/// vez por sesión y las acciones sociales con UI optimista y
+/// reversión si la fuente dice que no.
+@MainActor
+final class ShortsFeedModel: ObservableObject {
+    enum Mode {
+        case feed
+        case following
+        case search(String)
+    }
+
+    @Published private(set) var items: [ShortItem] = []
+    @Published private(set) var isLoading = false
+    @Published private(set) var isLoadingMore = false
+    @Published private(set) var availability: SourceAvailability = .ready
+    @Published var errorMessage: String?
+    /// Modo de encaje por ítem cuando Enrique lo cambia en el riel;
+    /// si no hay entrada manda el ajuste por defecto.
+    @Published private(set) var fillOverrides: [String: FillMode] = [:]
+
+    let source: ShortSource
+    let mode: Mode
+
+    private var cursor: String?
+    private var exhausted = false
+    private var emptyAppends = 0
+    private var seenIDs: Set<String> = []
+    private var started = false
+
+    init(source: ShortSource, mode: Mode) {
+        self.source = source
+        self.mode = mode
+    }
+
+    // MARK: - Carga
+
+    func loadInitial() async {
+        guard !started else { return }
+        started = true
+        await reload()
+    }
+
+    func reload() async {
+        availability = await source.availability()
+        guard availability.isReady else {
+            items = []
+            return
+        }
+        isLoading = true
+        errorMessage = nil
+        cursor = nil
+        exhausted = false
+        emptyAppends = 0
+        do {
+            let page = try await fetchPage(cursor: nil)
+            items = Self.dedup(page.items)
+            cursor = page.nextCursor
+            if page.items.isEmpty { exhausted = true }
+        } catch {
+            errorMessage = Self.message(for: error)
+        }
+        isLoading = false
+    }
+
+    func refresh() async {
+        guard availability.isReady else {
+            await reload()
+            return
+        }
+        do {
+            let page = try await fetchPage(cursor: nil)
+            let known = Set(items.map(\.id))
+            let fresh = page.items.filter { !known.contains($0.id) }
+            if !fresh.isEmpty {
+                items = fresh + items
+            }
+            errorMessage = nil
+        } catch {
+            errorMessage = Self.message(for: error)
+        }
+    }
+
+    func loadMoreIfNeeded(current: ShortItem) async {
+        guard availability.isReady, !isLoadingMore, !exhausted else { return }
+        guard let index = items.firstIndex(where: { $0.id == current.id }),
+              index >= items.count - 2
+        else { return }
+        isLoadingMore = true
+        defer { isLoadingMore = false }
+        do {
+            let page = try await fetchPage(cursor: cursor)
+            cursor = page.nextCursor ?? cursor
+            let known = Set(items.map(\.id))
+            let fresh = page.items.filter { !known.contains($0.id) }
+            items.append(contentsOf: fresh)
+            if page.nextCursor == nil && fresh.isEmpty {
+                emptyAppends += 1
+                // El feed de inicio no pagina (remuestrea): dos
+                // remuestreos sin nada nuevo = se acabó por ahora.
+                if emptyAppends >= 2 { exhausted = true }
+            } else if page.nextCursor == nil && mode != .feed {
+                exhausted = true
+            }
+            if !fresh.isEmpty { emptyAppends = 0 }
+        } catch {
+            errorMessage = Self.message(for: error)
+        }
+    }
+
+    private func fetchPage(cursor: String?) async throws -> ShortPage {
+        switch mode {
+        case .feed:
+            return try await source.feedPage(cursor: cursor)
+        case .following:
+            return try await source.followingPage(cursor: cursor)
+        case .search(let query):
+            guard let youtube = source as? YouTubeShortsSource else {
+                throw ShortSourceError.unsupported
+            }
+            return try await youtube.searchPage(query: query, cursor: cursor)
+        }
+    }
+
+    // MARK: - Vistos y detalle
+
+    func markSeenIfNeeded(_ item: ShortItem) {
+        guard !seenIDs.contains(item.id) else { return }
+        seenIDs.insert(item.id)
+        Task { await source.markSeen(item) }
+    }
+
+    /// El detalle que el pool aprende al resolver la reproducción
+    /// (conteos y estado del espectador) se vuelca al ítem sin pisar
+    /// lo que Enrique ya haya tocado en esta sesión.
+    func applyDetail(id: String, detail: ShortDetail) {
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        if let likes = detail.likeCount { items[index].likeCount = likes }
+        if let liked = detail.liked { items[index].liked = liked }
+        if let following = detail.following { items[index].following = following }
+        if items[index].channelAvatarURL == nil, let avatar = detail.channelAvatarURL {
+            items[index].channelAvatarURL = avatar
+        }
+        if items[index].channelHandle == nil, let handle = detail.channelHandle {
+            items[index].channelHandle = handle
+        }
+    }
+
+    /// El pool avisa de que un ítem dejó de ser el actual con sus
+    /// segundos vistos: se convierte en la señal de la fuente.
+    func reportViewing(id: String, watchedSeconds: Double) {
+        guard let item = items.first(where: { $0.id == id }) else { return }
+        Task { await source.reportViewing(item, watchedSeconds: watchedSeconds) }
+    }
+
+    // MARK: - Acciones sociales
+
+    func toggleLike(_ item: ShortItem) async {
+        guard let index = items.firstIndex(where: { $0.id == item.id }) else { return }
+        let target = !items[index].liked
+        let previousLiked = items[index].liked
+        let previousCount = items[index].likeCount
+        items[index].liked = target
+        if let count = items[index].likeCount {
+            items[index].likeCount = max(0, count + (target ? 1 : -1))
+        }
+        do {
+            if let confirmed = try await source.setLiked(items[index], liked: target) {
+                items[index].likeCount = confirmed
+            }
+        } catch {
+            items[index].liked = previousLiked
+            items[index].likeCount = previousCount
+            errorMessage = Self.message(for: error)
+        }
+    }
+
+    /// Doble toque: solo suma «me gusta» (si ya lo tiene, no lo
+    /// quita: el gesto es de celebrar, no un interruptor).
+    func likeFromDoubleTap(_ item: ShortItem) async {
+        guard !item.liked else { return }
+        await toggleLike(item)
+    }
+
+    func toggleFollowing(_ item: ShortItem) async {
+        guard let index = items.firstIndex(where: { $0.id == item.id }) else { return }
+        let target = !(items[index].following ?? false)
+        let channelID = items[index].channelID
+        do {
+            let confirmed = try await source.setFollowing(items[index], following: target)
+            // El estado confirmado se aplica a todos los ítems del
+            // mismo canal que haya en la lista.
+            for i in items.indices where items[i].channelID == channelID {
+                items[i].following = confirmed
+            }
+        } catch {
+            errorMessage = Self.message(for: error)
+        }
+    }
+
+    // MARK: - Encaje
+
+    func fillMode(for item: ShortItem, defaultMode: FillMode) -> FillMode {
+        fillOverrides[item.id] ?? defaultMode
+    }
+
+    func toggleFillMode(for item: ShortItem, defaultMode: FillMode) {
+        let current = fillMode(for: item, defaultMode: defaultMode)
+        fillOverrides[item.id] = current.isFill ? .fit : .fill
+    }
+
+    // MARK: - Utilidades
+
+    private static func dedup(_ items: [ShortItem]) -> [ShortItem] {
+        var seen = Set<String>()
+        return items.filter { seen.insert($0.id).inserted }
+    }
+
+    static func message(for error: Error) -> String {
+        switch error {
+        case let error as ShortSourceError:
+            return error.userMessage
+        case let error as SousVideError:
+            return error.userMessage
+        case let error as BridgeError:
+            return error.userMessage
+        default:
+            return error.localizedDescription
+        }
+    }
+}
