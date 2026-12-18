@@ -13,7 +13,7 @@ enum FillMode: String {
 /// reversión si la fuente dice que no.
 @MainActor
 final class ShortsFeedModel: ObservableObject {
-    enum Mode {
+    enum Mode: Equatable {
         case feed
         case following
         case search(String)

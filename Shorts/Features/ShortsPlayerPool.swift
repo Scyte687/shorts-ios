@@ -169,7 +169,7 @@ final class ShortsPlayerPool: ObservableObject {
                     self.readyIDs.insert(id)
                     self.applyAudioPick(item: item, id: id)
                     if self.currentID == id {
-                        item.player?.play()
+                        self.players[id]?.play()
                     }
                 } else if item.status == .failed {
                     // Se suelta el reproductor: si no, el reintento
