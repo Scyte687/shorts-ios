@@ -16,7 +16,7 @@ struct SearchShortsView: View {
             Color.black.ignoresSafeArea()
 
             if let submittedQuery {
-                ShortsPagerView(source: source, mode: .search(submittedQuery))
+                PagerHostView(source: source, mode: .search(submittedQuery))
                     .id(submittedQuery)
             } else {
                 VStack(spacing: 12) {

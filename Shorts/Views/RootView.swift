@@ -1,14 +1,21 @@
 import SwiftUI
 
 /// La raíz: sesión de sousvide primero (sin ella no hay fuente de
-/// YouTube) y, dentro, las pestañas con el selector de fuente
-/// flotando arriba: YouTube o Instagram, la misma app para las dos.
+/// YouTube) y, dentro, las pestañas. El selector de fuente es una
+/// cabecera FIJA sobre todo el TabView (ítem 6): dos burbujas solo
+/// con el logo de cada plataforma (ítem 11), pegadas al borde
+/// superior seguro y visibles en todas las pestañas. Todo el
+/// cromo — selector y barra de pestañas — se auto-oculta tras
+/// ~3 s de reproducción (ítem 12, ver `ChromeController`).
 struct RootView: View {
     @EnvironmentObject private var session: SessionStore
 
     @State private var youtube: YouTubeShortsSource?
     @State private var instagram = InstagramShortsSource()
+    @StateObject private var chrome = ChromeController()
+    @StateObject private var downloads = DownloadCenter()
     @AppStorage("activeSourceID") private var activeSourceID = "youtube"
+    @State private var selectedTab = 0
 
     var body: some View {
         Group {
@@ -39,69 +46,92 @@ struct RootView: View {
     private var activeIsYouTube: Bool { activeSourceID != "instagram" }
 
     private func main(youtube: YouTubeShortsSource) -> some View {
-        TabView {
-            pagerTab(source: activeIsYouTube ? youtube : instagram, mode: .feed)
-                .tabItem { Label("Para ti", systemImage: "play.fill") }
+        let source: ShortSource = activeIsYouTube ? youtube : instagram
+        return ZStack(alignment: .top) {
+            TabView(selection: $selectedTab) {
+                PagerHostView(source: source, mode: .feed)
+                    .id(source.id + ".feed")
+                    .tabItem { Label("Para ti", systemImage: "play.fill") }
+                    .tag(0)
 
-            pagerTab(source: activeIsYouTube ? youtube : instagram, mode: .following)
-                .tabItem { Label("Siguiendo", systemImage: "person.2.fill") }
+                PagerHostView(source: source, mode: .following)
+                    .id(source.id + ".following")
+                    .tabItem { Label("Siguiendo", systemImage: "person.2.fill") }
+                    .tag(1)
 
-            if activeIsYouTube {
-                SearchShortsView(source: youtube)
-                    .tabItem { Label("Buscar", systemImage: "magnifyingglass") }
+                if activeIsYouTube {
+                    SearchShortsView(source: youtube)
+                        .tabItem { Label("Buscar", systemImage: "magnifyingglass") }
+                        .tag(2)
+                }
+
+                SavedShortsView(source: source)
+                    .id(source.id + ".saved")
+                    .tabItem { Label("Guardados", systemImage: "bookmark.fill") }
+                    .tag(3)
+
+                SettingsView()
+                    .tabItem { Label("Ajustes", systemImage: "gearshape.fill") }
+                    .tag(4)
+            }
+            .tint(.white)
+            .toolbarVisibility(chrome.visible ? .visible : .hidden, for: .tabBar)
+            .animation(.easeInOut(duration: 0.25), value: chrome.visible)
+            .onChange(of: selectedTab) { _, tab in
+                // Fuera de los pagers no hay nada que esconder:
+                // cromo fijo. Los pagers lo reclaman al aparecer.
+                if tab != 0 && tab != 1 {
+                    chrome.setInPager(false)
+                }
             }
 
-            SettingsView()
-                .tabItem { Label("Ajustes", systemImage: "gearshape.fill") }
-        }
-        .tint(.white)
-    }
+            sourcePicker
+                .opacity(chrome.visible ? 1 : 0)
+                .allowsHitTesting(chrome.visible)
+                .animation(.easeInOut(duration: 0.25), value: chrome.visible)
 
-    /// Una pestaña de pager con el selector de fuente flotando
-    /// arriba en el centro (la pestaña de Ajustes no lo lleva).
-    private func pagerTab(source: ShortSource, mode: ShortsFeedModel.Mode) -> some View {
-        ZStack {
-            ShortsPagerView(source: source, mode: mode)
-                .id(source.id + "." + modeKey(mode))
-            VStack {
-                sourcePicker
-                Spacer()
+            if let toast = downloads.toast {
+                VStack {
+                    Spacer()
+                    Text(toast)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(.black.opacity(0.78), in: Capsule())
+                        .padding(.bottom, 108)
+                }
+                .transition(.opacity)
+                .allowsHitTesting(false)
             }
         }
+        .environmentObject(chrome)
+        .environmentObject(downloads)
     }
 
-    private func modeKey(_ mode: ShortsFeedModel.Mode) -> String {
-        switch mode {
-        case .feed: return "feed"
-        case .following: return "following"
-        case .search(let query): return "search.\(query)"
-        }
-    }
+    // MARK: - Selector de fuente (solo logos, ítem 11)
 
     private var sourcePicker: some View {
         HStack(spacing: 4) {
-            sourceChip(id: "youtube", title: "YouTube", icon: "play.rectangle.fill")
-            sourceChip(id: "instagram", title: "Instagram", icon: "camera.fill")
+            sourceChip(id: "youtube", icon: "play.rectangle.fill")
+            sourceChip(id: "instagram", icon: "camera.fill")
         }
         .padding(4)
         .background(.ultraThinMaterial, in: Capsule())
-        .padding(.top, 8)
+        .padding(.top, 6)
     }
 
-    private func sourceChip(id: String, title: String, icon: String) -> some View {
+    private func sourceChip(id: String, icon: String) -> some View {
         let isActive = activeSourceID == id
         return Button {
             activeSourceID = id
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                Text(title)
-            }
-            .font(.caption.weight(.bold))
-            .foregroundStyle(isActive ? .black : .white)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(isActive ? Color.white : Color.clear, in: Capsule())
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(isActive ? .black : .white)
+                .frame(width: 38, height: 30)
+                .background(isActive ? Color.white : Color.clear, in: Capsule())
         }
+        .accessibilityLabel(id == "youtube" ? "YouTube" : "Instagram")
     }
 }

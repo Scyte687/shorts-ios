@@ -25,19 +25,39 @@ final class PlayerUIView: UIView {
     var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
 }
 
+/// Anfitrión que posee el modelo (para que sobreviva a los
+/// re-render de la raíz): las pestañas lo usan y la vista de
+/// Guardados inyecta el suyo en el pager directamente.
+struct PagerHostView: View {
+    @StateObject private var model: ShortsFeedModel
+
+    init(source: ShortSource, mode: ShortsFeedModel.Mode) {
+        _model = StateObject(wrappedValue: ShortsFeedModel(source: source, mode: mode))
+    }
+
+    var body: some View {
+        ShortsPagerView(model: model)
+    }
+}
+
 /// El pager vertical a pantalla completa: una página por short,
 /// snap por página, autoplay al asentarse y pausa al tocar.
 struct ShortsPagerView: View {
-    @StateObject private var model: ShortsFeedModel
+    @ObservedObject private var model: ShortsFeedModel
+    private let initialID: String?
     @EnvironmentObject private var pool: ShortsPlayerPool
+    @EnvironmentObject private var chrome: ChromeController
+    @EnvironmentObject private var downloads: DownloadCenter
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage("fillModeDefault") private var fillModeDefaultRaw = FillMode.fill.rawValue
 
     @State private var currentID: String?
     @State private var commentsItem: ShortItem?
-    @State private var resumeAfterComments = false
+    @State private var zoomLock = false
 
-    init(source: ShortSource, mode: ShortsFeedModel.Mode) {
-        _model = StateObject(wrappedValue: ShortsFeedModel(source: source, mode: mode))
+    init(model: ShortsFeedModel, initialID: String? = nil) {
+        _model = ObservedObject(wrappedValue: model)
+        self.initialID = initialID
     }
 
     private var defaultFillMode: FillMode {
@@ -50,16 +70,49 @@ struct ShortsPagerView: View {
             content
         }
         .task {
+            await model.loadInitial()
+            if let initialID, currentID == nil,
+               model.items.contains(where: { $0.id == initialID }) {
+                currentID = initialID
+            }
+        }
+        .onAppear {
+            // Los handlers del pool compartido los fija el pager
+            // VISIBLE al aparecer: en v0.1.0 se fijaban en el
+            // `.task` de cada pager y se pisaban entre pestañas
+            // (las señales de visionado se perdían o iban al
+            // modelo equivocado).
             pool.onDetail = { id, detail in
                 model.applyDetail(id: id, detail: detail)
             }
             pool.onViewingEnded = { id, watched in
                 model.reportViewing(id: id, watchedSeconds: watched)
             }
-            await model.loadInitial()
+            chrome.setInPager(true)
+            chrome.setPlaying(pool.currentIsPlaying)
+            // Al volver a la pestaña, el ítem en curso se reafirma
+            // (otro pager pudo haber tomado el pool entretanto).
+            if let currentID,
+               let item = model.items.first(where: { $0.id == currentID }) {
+                pool.setCurrent(item: item, in: model.items, source: model.source)
+            }
+        }
+        .onDisappear {
+            chrome.setInPager(false)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // El visionado en curso se reporta al irse a segundo
+            // plano: es la señal que alimenta el `seen` del
+            // servidor y el skip persistido.
+            if phase == .background || phase == .inactive {
+                pool.flushViewing()
+            }
+        }
+        .onChange(of: pool.currentIsPlaying) { _, playing in
+            chrome.setPlaying(playing)
         }
         .onChange(of: model.items.first?.id) { _, firstID in
-            if currentID == nil { currentID = firstID }
+            if currentID == nil, initialID == nil { currentID = firstID }
         }
         .onChange(of: currentID) { _, newID in
             guard let newID,
@@ -67,13 +120,17 @@ struct ShortsPagerView: View {
             else { return }
             pool.setCurrent(item: item, in: model.items, source: model.source)
             model.markSeenIfNeeded(item)
+            chrome.poke()
             Task { await model.loadMoreIfNeeded(current: item) }
         }
-        .sheet(item: $commentsItem, onDismiss: {
-            if resumeAfterComments { pool.playCurrent() }
-            resumeAfterComments = false
-        }) { item in
+        .sheet(item: $commentsItem) { item in
+            // Ítem 17: hoja a MEDIA pantalla (estirable a grande),
+            // como en TikTok: el video sigue sonando y viéndose
+            // arriba — no se pausa ni se desmonta nada.
             CommentsView(source: model.source, item: item)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         }
         .alert("Algo falló", isPresented: Binding(
             get: { model.errorMessage != nil },
@@ -107,7 +164,9 @@ struct ShortsPagerView: View {
                 VStack(spacing: 12) {
                     Image(systemName: "play.slash")
                         .font(.system(size: 32))
-                    Text("No hay shorts aquí por ahora.")
+                    Text(model.mode == .saved
+                        ? "Aún no guardaste nada en esta fuente."
+                        : "No hay shorts aquí por ahora.")
                     Button("Recargar") { Task { await model.reload() } }
                         .buttonStyle(.bordered)
                 }
@@ -125,12 +184,11 @@ struct ShortsPagerView: View {
                             onLike: { Task { await model.toggleLike(item) } },
                             onDoubleTapLike: { Task { await model.likeFromDoubleTap(item) } },
                             onFollow: { Task { await model.toggleFollowing(item) } },
+                            onToggleSave: { Task { await model.toggleSaved(item) } },
+                            onDownload: { downloads.start(item: item, source: model.source) },
                             onRetry: { pool.retry(item, source: model.source) },
-                            onComments: {
-                                resumeAfterComments = pool.currentIsPlaying
-                                if pool.currentIsPlaying { pool.pauseCurrent() }
-                                commentsItem = item
-                            }
+                            onComments: { commentsItem = item },
+                            onZoomChange: { zoomLock = $0 }
                         )
                         .containerRelativeFrame([.horizontal, .vertical])
                         .id(item.id)
@@ -145,6 +203,7 @@ struct ShortsPagerView: View {
             }
             .scrollTargetBehavior(.paging)
             .scrollPosition(id: $currentID)
+            .scrollDisabled(zoomLock)
             .ignoresSafeArea()
             .refreshable { await model.refresh() }
         }
@@ -153,6 +212,17 @@ struct ShortsPagerView: View {
 
 /// Una página del pager: el video a pantalla completa, el riel de
 /// acciones a la derecha y el pie con canal y título.
+///
+/// Gestos (v0.1.1, ítems 7, 8, 9, 12 y 16):
+/// - Un toque: pausa/reanuda — o solo enseña el cromo si estaba
+///   oculto (ítem 12).
+/// - Doble toque por tercios: izquierdo −10 s, central «me gusta»,
+///   derecho +10 s.
+/// - Toque sostenido: 2× mientras dura (solo sonando).
+/// - Pellizco: zoom hacia el punto entre los dedos (1×–4×) con
+///   desplazamiento; al soltar vuelve suave al encuadre completo
+///   y el pager no cambia de ítem mientras hay zoom.
+/// - La barra inferior es arrastrable (scrub con tiempo destino).
 private struct ShortCell: View {
     let item: ShortItem
     let isCurrent: Bool
@@ -161,12 +231,35 @@ private struct ShortCell: View {
     let onLike: () -> Void
     let onDoubleTapLike: () -> Void
     let onFollow: () -> Void
+    let onToggleSave: () -> Void
+    let onDownload: () -> Void
     let onRetry: () -> Void
     let onComments: () -> Void
+    let onZoomChange: (Bool) -> Void
 
     @EnvironmentObject private var pool: ShortsPlayerPool
+    @EnvironmentObject private var chrome: ChromeController
+    @EnvironmentObject private var downloads: DownloadCenter
     @State private var heartBurst = false
     @State private var showPausedIcon = false
+    @State private var seekFlash: SeekFlash?
+    @State private var scrubbing = false
+    @State private var scrubFraction: Double = 0
+    // Zoom (ítem 16)
+    @State private var zoomScale: CGFloat = 1
+    @State private var zoomOffset: CGSize = .zero
+    @State private var zoomAnchor: UnitPoint = .center
+    @State private var zoomStartScale: CGFloat = 1
+    @State private var zoomBaseOffset: CGSize = .zero
+    @State private var pinchActive = false
+    // Toque sostenido 2× (ítem 9), detectado sobre el mismo arrastre
+    @State private var dragStartTime: Date?
+    @State private var holdFired = false
+
+    private struct SeekFlash: Identifiable {
+        let id = UUID()
+        let forward: Bool
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -185,48 +278,11 @@ private struct ShortCell: View {
                     .brightness(-0.25)
                 }
 
-                if let player = pool.player(for: item.id) {
-                    PlayerLayerView(
-                        player: player,
-                        gravity: fillMode.isFill ? .resizeAspectFill : .resizeAspect
-                    )
-                } else if let thumbnail = item.thumbnailURL {
-                    AsyncImage(url: thumbnail) { phase in
-                        if let image = phase.image {
-                            image.resizable()
-                                .aspectRatio(contentMode: fillMode.isFill ? .fill : .fit)
-                        }
-                    }
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .clipped()
-                }
+                videoSurface(geo: geo)
+                    .scaleEffect(zoomScale, anchor: zoomAnchor)
+                    .offset(zoomOffset)
 
-                // Gestos sobre el video: doble toque = me gusta,
-                // un toque = pausa/reanuda (solo en el actual).
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture(count: 2) {
-                        guard isCurrent else { return }
-                        onDoubleTapLike()
-                        withAnimation(.spring(response: 0.32, dampingFraction: 0.55)) {
-                            heartBurst = true
-                        }
-                        Task {
-                            try? await Task.sleep(nanoseconds: 550_000_000)
-                            withAnimation(.easeOut(duration: 0.2)) { heartBurst = false }
-                        }
-                    }
-                    .onTapGesture(count: 1) {
-                        guard isCurrent else { return }
-                        pool.togglePlayPause()
-                        if pool.currentIsPlaying == false {
-                            withAnimation { showPausedIcon = true }
-                            Task {
-                                try? await Task.sleep(nanoseconds: 600_000_000)
-                                withAnimation { showPausedIcon = false }
-                            }
-                        }
-                    }
+                gestureOverlay(geo: geo)
 
                 if heartBurst {
                     Image(systemName: "heart.fill")
@@ -241,6 +297,20 @@ private struct ShortCell: View {
                         .font(.system(size: 64))
                         .foregroundStyle(.white.opacity(0.9))
                         .shadow(color: .black.opacity(0.5), radius: 10)
+                }
+
+                // Ítem 8: fotograma a fotograma, solo en pausa.
+                if isCurrent, !pool.currentIsPlaying, pool.player(for: item.id) != nil {
+                    HStack(spacing: 44) {
+                        frameStepButton(icon: "backward.frame.fill") { pool.stepFrame(by: -1) }
+                        frameStepButton(icon: "forward.frame.fill") { pool.stepFrame(by: 1) }
+                    }
+                    .offset(y: 88)
+                    .opacity(chrome.visible ? 1 : 0)
+                }
+
+                if let seekFlash {
+                    seekIndicator(flash: seekFlash, geo: geo)
                 }
 
                 if isCurrent, pool.hasFailed(item.id), pool.player(for: item.id) == nil {
@@ -266,23 +336,7 @@ private struct ShortCell: View {
                 }
                 .allowsHitTesting(false)
 
-                VStack {
-                    HStack {
-                        Spacer()
-                        Button {
-                            pool.isMuted.toggle()
-                        } label: {
-                            Image(systemName: pool.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                                .font(.system(size: 17, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .padding(10)
-                                .background(.black.opacity(0.35), in: Circle())
-                        }
-                    }
-                    .padding(.top, 54)
-                    .padding(.trailing, 12)
-                    Spacer()
-                }
+                topBar
 
                 HStack(alignment: .bottom, spacing: 10) {
                     footer
@@ -291,24 +345,216 @@ private struct ShortCell: View {
                 }
                 .padding(.leading, 14)
                 .padding(.trailing, 10)
-                .padding(.bottom, 30)
+                .padding(.bottom, 34)
                 .frame(maxHeight: .infinity, alignment: .bottom)
+                .opacity(chrome.visible ? 1 : 0)
+                .allowsHitTesting(chrome.visible)
 
                 if isCurrent {
-                    VStack {
-                        Spacer()
-                        GeometryReader { bar in
-                            Rectangle()
-                                .fill(.white)
-                                .frame(width: bar.size.width * pool.currentProgress, height: 3)
-                        }
-                        .frame(height: 3)
-                    }
-                    .allowsHitTesting(false)
+                    scrubber
                 }
             }
         }
         .background(.black)
+    }
+
+    // MARK: - Superficie y gestos
+
+    @ViewBuilder
+    private func videoSurface(geo: GeometryProxy) -> some View {
+        if let player = pool.player(for: item.id) {
+            PlayerLayerView(
+                player: player,
+                gravity: fillMode.isFill ? .resizeAspectFill : .resizeAspect
+            )
+        } else if let thumbnail = item.thumbnailURL {
+            AsyncImage(url: thumbnail) { phase in
+                if let image = phase.image {
+                    image.resizable()
+                        .aspectRatio(contentMode: fillMode.isFill ? .fill : .fit)
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
+        }
+    }
+
+    private func gestureOverlay(geo: GeometryProxy) -> some View {
+        let doubleTap = SpatialTapGesture(count: 2)
+            .onEnded { value in
+                guard isCurrent else { return }
+                chrome.poke()
+                let third = value.location.x / max(geo.size.width, 1)
+                if third < 1.0 / 3.0 {
+                    pool.seek(bySeconds: -10)
+                    flashSeek(forward: false)
+                } else if third > 2.0 / 3.0 {
+                    pool.seek(bySeconds: 10)
+                    flashSeek(forward: true)
+                } else {
+                    onDoubleTapLike()
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.55)) {
+                        heartBurst = true
+                    }
+                    Task {
+                        try? await Task.sleep(nanoseconds: 550_000_000)
+                        withAnimation(.easeOut(duration: 0.2)) { heartBurst = false }
+                    }
+                }
+            }
+        let touchDrag = DragGesture(minimumDistance: 0, coordinateSpace: .local)
+            .onChanged { value in
+                guard isCurrent else { return }
+                if pinchActive || zoomScale > 1.01 {
+                    // Desplazar el encuadre mientras se pellizca.
+                    zoomOffset = CGSize(
+                        width: zoomBaseOffset.width + value.translation.width,
+                        height: zoomBaseOffset.height + value.translation.height
+                    )
+                    return
+                }
+                if dragStartTime == nil { dragStartTime = value.time }
+                guard !holdFired,
+                      let start = dragStartTime,
+                      value.time.timeIntervalSince(start) >= 0.35,
+                      hypot(value.translation.width, value.translation.height) < 12
+                else { return }
+                holdFired = true
+                pool.setHoldSpeed(true)
+                chrome.poke()
+            }
+            .onEnded { _ in
+                if holdFired {
+                    pool.setHoldSpeed(false)
+                    holdFired = false
+                }
+                dragStartTime = nil
+                zoomBaseOffset = zoomOffset
+            }
+        let magnify = MagnifyGesture()
+            .onChanged { value in
+                guard isCurrent else { return }
+                if !pinchActive {
+                    pinchActive = true
+                    zoomAnchor = value.startAnchor
+                    zoomStartScale = zoomScale
+                    zoomBaseOffset = zoomOffset
+                    onZoomChange(true)
+                    chrome.poke()
+                }
+                zoomScale = min(max(zoomStartScale * value.magnification, 1), 4)
+            }
+            .onEnded { _ in
+                pinchActive = false
+                onZoomChange(false)
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                    zoomScale = 1
+                    zoomOffset = .zero
+                }
+                zoomBaseOffset = .zero
+            }
+        return Color.clear
+            .contentShape(Rectangle())
+            .gesture(doubleTap)
+            .onTapGesture(count: 1) {
+                guard isCurrent else { return }
+                // La soltada de un sostenido 2× no es un toque.
+                if pool.consumeTapSuppression() {
+                    chrome.poke()
+                    return
+                }
+                // Ítem 12: con el cromo oculto, el primer toque
+                // solo lo enseña; no pausa.
+                if !chrome.visible {
+                    chrome.poke()
+                    return
+                }
+                pool.togglePlayPause()
+                chrome.poke()
+                if pool.currentIsPlaying == false {
+                    withAnimation { showPausedIcon = true }
+                    Task {
+                        try? await Task.sleep(nanoseconds: 600_000_000)
+                        withAnimation { showPausedIcon = false }
+                    }
+                }
+            }
+            .simultaneousGesture(touchDrag)
+            .simultaneousGesture(magnify)
+            // La franja inferior es de la barra de progreso.
+            .padding(.bottom, 28)
+    }
+
+    private func flashSeek(forward: Bool) {
+        let flash = SeekFlash(forward: forward)
+        seekFlash = flash
+        Task {
+            try? await Task.sleep(nanoseconds: 550_000_000)
+            if seekFlash?.id == flash.id { seekFlash = nil }
+        }
+    }
+
+    private func seekIndicator(flash: SeekFlash, geo: GeometryProxy) -> some View {
+        HStack {
+            if flash.forward { Spacer() }
+            VStack(spacing: 4) {
+                Image(systemName: flash.forward ? "goforward.10" : "gobackward.10")
+                    .font(.system(size: 34, weight: .semibold))
+                Text(flash.forward ? "+10 s" : "−10 s")
+                    .font(.caption.weight(.bold))
+            }
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.6), radius: 6)
+            .frame(width: geo.size.width / 3)
+            if !flash.forward { Spacer() }
+        }
+        .allowsHitTesting(false)
+        .transition(.opacity)
+    }
+
+    private func frameStepButton(icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 46, height: 46)
+                .background(.black.opacity(0.4), in: Circle())
+        }
+    }
+
+    // MARK: - Barra superior, pie y riel
+
+    private var topBar: some View {
+        VStack {
+            ZStack {
+                if isCurrent, pool.holdSpeedActive {
+                    Text("2×")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(.white, in: Capsule())
+                }
+                HStack {
+                    Spacer()
+                    Button {
+                        pool.isMuted.toggle()
+                        chrome.poke()
+                    } label: {
+                        Image(systemName: pool.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(10)
+                            .background(.black.opacity(0.35), in: Circle())
+                    }
+                }
+            }
+            .padding(.top, 54)
+            .padding(.trailing, 12)
+            Spacer()
+        }
+        .opacity(chrome.visible ? 1 : 0)
+        .allowsHitTesting(chrome.visible)
     }
 
     private var footer: some View {
@@ -359,7 +605,7 @@ private struct ShortCell: View {
     }
 
     private var rail: some View {
-        VStack(spacing: 18) {
+        VStack(spacing: 15) {
             railButton(
                 icon: item.liked ? "heart.fill" : "heart",
                 tint: item.liked ? .red : .white,
@@ -385,6 +631,13 @@ private struct ShortCell: View {
                 }
             }
             railButton(
+                icon: item.isSaved ? "bookmark.fill" : "bookmark",
+                tint: .white,
+                label: item.isSaved ? "Guardado" : "Guardar",
+                action: onToggleSave
+            )
+            downloadButton
+            railButton(
                 icon: fillMode.isFill
                     ? "arrow.down.right.and.arrow.up.left"
                     : "arrow.up.left.and.arrow.down.right",
@@ -395,17 +648,90 @@ private struct ShortCell: View {
         }
     }
 
+    @ViewBuilder
+    private var downloadButton: some View {
+        switch downloads.state(for: item.id) {
+        case .downloading(let fraction):
+            VStack(spacing: 3) {
+                ZStack {
+                    Circle()
+                        .stroke(.white.opacity(0.3), lineWidth: 3)
+                    Circle()
+                        .trim(from: 0, to: fraction)
+                        .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                }
+                .frame(width: 26, height: 26)
+                Text("\(Int(fraction * 100))%")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.white)
+            }
+            .shadow(color: .black.opacity(0.5), radius: 4)
+        case .done:
+            railButton(icon: "checkmark.circle.fill", tint: .green, label: "En Fotos", action: {})
+        case .failed:
+            railButton(icon: "arrow.down.to.line", tint: .white, label: "Descargar", action: onDownload)
+        case .idle:
+            railButton(icon: "arrow.down.to.line", tint: .white, label: "Descargar", action: onDownload)
+        }
+    }
+
     private func railButton(icon: String, tint: Color, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 3) {
                 Image(systemName: icon)
-                    .font(.system(size: 27))
+                    .font(.system(size: 26))
                     .foregroundStyle(tint)
                 Text(label)
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.white)
             }
             .shadow(color: .black.opacity(0.5), radius: 4)
+        }
+    }
+
+    // MARK: - Barra de progreso arrastrable (ítem 7)
+
+    private var displayFraction: Double {
+        scrubbing ? scrubFraction : pool.currentProgress
+    }
+
+    private var scrubber: some View {
+        VStack(spacing: 6) {
+            Spacer()
+            if scrubbing {
+                Text("\(Format.duration(scrubFraction * pool.currentDuration)) / \(Format.duration(pool.currentDuration))")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(.black.opacity(0.55), in: Capsule())
+                    .allowsHitTesting(false)
+            }
+            GeometryReader { bar in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.white.opacity(0.3))
+                    Capsule()
+                        .fill(.white)
+                        .frame(width: bar.size.width * displayFraction)
+                }
+                .frame(height: scrubbing ? 6 : 3)
+                .frame(maxHeight: .infinity, alignment: .center)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            scrubbing = true
+                            scrubFraction = min(max(value.location.x / max(bar.size.width, 1), 0), 1)
+                            chrome.poke()
+                        }
+                        .onEnded { _ in
+                            pool.seek(toFraction: scrubFraction)
+                            scrubbing = false
+                        }
+                )
+            }
+            .frame(height: 26)
         }
     }
 }
