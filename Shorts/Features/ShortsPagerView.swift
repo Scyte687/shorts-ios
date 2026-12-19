@@ -748,7 +748,15 @@ private struct ShortCell: View {
                 .frame(height: scrubbing ? 6 : 3)
                 .frame(maxHeight: .infinity, alignment: .center)
                 .contentShape(Rectangle())
-                .gesture(
+                // P0-2 (v0.1.2): con un `.gesture` normal el pan
+                // del ScrollView ganaba el arbitraje y el
+                // arrastre se cancelaba antes de mover un punto
+                // — la barra se veía pero no se podía arrastrar.
+                // Con alta prioridad, el arrastre que EMPIEZA
+                // sobre la barra es de la barra (el pager no se
+                // mueve), y el área táctil es de 30 pt aunque la
+                // línea visible mida 3.
+                .highPriorityGesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
                             scrubbing = true
@@ -761,7 +769,7 @@ private struct ShortCell: View {
                         }
                 )
             }
-            .frame(height: 26)
+            .frame(height: 30)
         }
     }
 }
