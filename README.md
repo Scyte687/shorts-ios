@@ -1,4 +1,4 @@
-# Shorts (iOS) — v0.1.6
+# Shorts (iOS) — v0.1.7
 
 Cliente iOS nativo (SwiftUI) de videos cortos verticales para Enrique:
 pager a pantalla completa estilo X (llenar = recortar, cero franjas),
@@ -513,6 +513,50 @@ DASH) quedó vieja: el CT 219 tiene hoy una ruta HLS nativa.
   gusta», «Ver más tarde» y comentarios. Instagram no se
   toca: el puente sigue apagado por decisión previa.
 
+## v0.1.7 (2026-12-18) — mezcla real en el «Siguiendo» de YouTube
+
+Cambio único de la ronda: la agregación del «Siguiendo» de
+YouTube. Enrique lo cazó en el iPad: la pestaña enseñaba UN
+creador al azar y solo vídeos suyos durante decenas de
+shorts. Causa: la agregación de v0.1.1–v0.1.6 pedía el
+estante entero (30-48 shorts) de una tanda de 6 canales, lo
+volcaba a un búfer común y «mezclaba por fecha» — en la
+práctica el búfer se drenaba canal a canal y la mezcla no
+se percibía. La lista de canales (v0.1.5), la reproducción
+(v0.1.6), sousvide e Instagram quedan EXACTAMENTE como
+estaban; solo cambia cómo se sirve lo descargado:
+
+- **Colas por canal**: cada estante descargado vive en la
+  cola de su canal (con su cursor para pedir el siguiente
+  estante cuando la cola se vacía: así se profundiza en un
+  canal sin bloquear a los demás).
+- **Rebanadas cortas**: por visita se sirven como máximo
+  **4 shorts por canal**; el resto del estante espera en su
+  cola.
+- **Rotación por la lista entera**: un índice de barrido
+  persistente recorre los canales en el orden de la lista y
+  CONTINÚA donde quedó al pasar de página (no vuelve a los
+  primeros 6 canales en cada página); al dar la vuelta sirve
+  la siguiente rebanada de cada canal.
+- **Intercalado 1 a 1 y regla dura**: dentro de la página los
+  shorts salen rotando canal a canal (A, B, C, A, B…) y
+  nunca hay dos seguidos del mismo creador — también entre
+  páginas, porque el último canal servido se recuerda —
+  salvo cuando no queda ningún otro canal con algo que
+  servir en toda la lista.
+- **Sin repetidos en la sesión**: todo lo descargado pasa
+  por el conjunto de vistos de la fuente al entrar en cola.
+- **Arranque igual de acotado**: la primera pantalla (24
+  shorts = 6 canales × su rebanada de 4) se llena con UNA
+  tanda paralela de 6 descargas, como hasta ahora; un canal
+  solo se descarga cuando su cola está vacía y le toca
+  visita — nada de precargar los ~500 canales.
+
+Verificado por simulación del algoritmo antes de compilar
+(estantes falsos de varios tamaños, de 1 a 500 canales):
+cero duplicados y cero pares consecutivos del mismo canal
+mientras quedara otro canal con vídeos por servir.
+
 ## La app
 
 - **Pager vertical** (una página por short, snap, autoplay al
@@ -610,3 +654,10 @@ DASH) quedó vieja: el CT 219 tiene hoy una ruta HLS nativa.
   mayoría; un short multidoblaje sigue arrancando en audio
   original; y el «me gusta», el guardado y los comentarios
   se siguen reflejando en sousvide igual que antes.
+- v0.1.7 (lo que esta ronda cambia): el «Siguiendo» de
+  YouTube **mezcla de verdad** — deslizando deben ir
+  saliendo creadores distintos uno tras otro (nunca dos
+  shorts seguidos del mismo canal mientras queden otros) y
+  al seguir deslizando deben aparecer canales nuevos de la
+  lista, no otra vez los mismos seis del principio; ningún
+  short se repite en la sesión.

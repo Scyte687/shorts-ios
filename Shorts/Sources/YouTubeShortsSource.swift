@@ -109,9 +109,13 @@ final class YouTubeShortsSource: ShortSource {
     /// que sí existe: la lista de canales (`GET /api/subscriptions`)
     /// y la pestaña de shorts de cada canal
     /// (`GET /api/channels/:id/shorts`). El «Siguiendo» agrega
-    /// ambas: una página por canal y ronda (concurrencia acotada),
-    /// mezcla ordenada por fecha de publicación, cursores por
-    /// canal y un cursor propio opaco para el modelo.
+    /// ambas con cursores por canal y un cursor propio opaco
+    /// para el modelo, y desde v0.1.7 la mezcla es una ROTACIÓN
+    /// real (ver `followingPage`): rebanadas cortas por canal
+    /// servidas intercaladas, nunca el estante entero de un
+    /// canal de golpe (así era hasta v0.1.6 — tanda de 6 canales
+    /// y «mezcla por fecha» — y en la práctica la pestaña
+    /// enseñaba un solo creador durante decenas de shorts).
     ///
     /// **La lista de canales (v0.1.5):** ya no sale por defecto
     /// de las suscripciones de sousvide, sino de la lista PROPIA
@@ -134,9 +138,52 @@ final class YouTubeShortsSource: ShortSource {
     private var followingChannelIDs: [String]?
     private var channelCursors: [String: String] = [:]
     private var channelsDone: Set<String> = []
-    private var followingBuffer: [ShortItem] = []
+    /// Cola por canal: lo ya descargado de su estante y aún no
+    /// servido. El estante entero vive aquí, pero se sirve a
+    /// rebanadas (v0.1.7).
+    private var channelQueues: [String: [ShortItem]] = [:]
+    /// El siguiente canal a visitar: la rotación CONTINÚA donde
+    /// quedó entre páginas, no vuelve al principio de la lista
+    /// en cada página (si volviera, solo se verían los primeros
+    /// canales, que era el fallo de v0.1.6 disfrazado).
+    private var followingScanIndex = 0
+    /// El canal del último short servido, también entre páginas:
+    /// es la mitad de la regla de no-consecutivos.
+    private var followingLastChannelID: String?
     private var followingSeen: Set<String> = []
 
+    /// La mezcla de v0.1.7, en números: rebanada de 4 shorts por
+    /// canal y visita, página de 24 (seis canales por página si
+    /// todos dan su rebanada entera) y descargas en tandas
+    /// paralelas de 6 canales, como hasta ahora — la primera
+    /// pantalla pide UNA tanda, igual que en v0.1.6.
+    private static let followingSliceSize = 4
+    private static let followingPageSize = 24
+    private static let followingBatchSize = 6
+    private static let followingMaxBatchesPerPage = 40
+
+    /// El «Siguiendo» con mezcla real (v0.1.7):
+    ///
+    /// - **Rotación por la lista entera**: un índice de barrido
+    ///   persistente recorre los canales EN EL ORDEN DE LA LISTA
+    ///   y sigue donde quedó al pasar de página; al llegar al
+    ///   final da la vuelta y sirve la siguiente rebanada de cada
+    ///   canal (de su cola, o de la siguiente página de su
+    ///   estante vía su cursor: así se profundiza al deslizar).
+    /// - **Rebanadas cortas**: de cada canal se sirven como
+    ///   máximo `followingSliceSize` shorts por visita; el resto
+    ///   de su estante queda en su cola, sin bloquear a nadie.
+    /// - **Intercalado 1 a 1 y regla dura**: dentro de una visita
+    ///   los shorts salen rotando canal a canal (A, B, C, A, B…)
+    ///   y el selector salta siempre al siguiente canal distinto
+    ///   del último servido — dentro de la página y entre
+    ///   páginas. Solo se sirven dos del mismo creador seguidos
+    ///   cuando NO queda ningún otro canal con algo que servir.
+    /// - **Sin repetidos en la sesión**: todo lo descargado pasa
+    ///   por `followingSeen` al entrar en la cola de su canal.
+    /// - **Carga acotada**: un canal solo se descarga cuando su
+    ///   cola está vacía y le toca visita, en tandas paralelas
+    ///   de `followingBatchSize`; nada de precargar la lista.
     func followingPage(cursor: String?) async throws -> ShortPage {
         if cursor == nil || followingChannelIDs == nil {
             // Carga fresca: la lista propia primero (red o su
@@ -150,69 +197,171 @@ final class YouTubeShortsSource: ShortSource {
             }
             channelCursors = [:]
             channelsDone = []
-            followingBuffer = []
+            channelQueues = [:]
+            followingScanIndex = 0
+            followingLastChannelID = nil
             followingSeen = []
         }
-        // Rellenar el búfer hasta tener una página o agotar los
-        // canales: cada ronda pide la siguiente página de shorts
-        // de hasta 6 canales que aún tengan.
-        while followingBuffer.count < 12 {
-            let pending = (followingChannelIDs ?? []).filter { !channelsDone.contains($0) }
-            if pending.isEmpty { break }
-            let batch = Array(pending.prefix(6))
-            let client = self.client
-            let cursors = channelCursors
-            let results = await withTaskGroup(
-                of: (String, SearchResponse?).self
-            ) { group -> [(String, SearchResponse?)] in
-                for channelID in batch {
-                    group.addTask {
-                        let response = try? await client.channelTab(
-                            id: channelID, tab: "shorts", cursor: cursors[channelID]
-                        )
-                        return (channelID, response)
-                    }
-                }
-                var collected: [(String, SearchResponse?)] = []
-                for await result in group { collected.append(result) }
-                return collected
+        let channelIDs = followingChannelIDs ?? []
+        var pageItems: [ShortItem] = []
+        var batches = 0
+        var stalledRounds = 0
+        while pageItems.count < Self.followingPageSize,
+              batches < Self.followingMaxBatchesPerPage,
+              stalledRounds < 3 {
+            let group = collectFollowingGroup(channelIDs: channelIDs)
+            if group.isEmpty { break }
+            // Descargar solo los canales del grupo con la cola
+            // vacía (los demás ya tienen su rebanada en memoria):
+            // una tanda paralela acotada, como hasta ahora.
+            let needing = group.filter {
+                (channelQueues[$0] ?? []).isEmpty && !channelsDone.contains($0)
             }
-            var progressed = false
-            for (channelID, response) in results {
-                guard let response else {
-                    // Un canal que falla (404, privado…) se da por
-                    // agotado y no bloquea al resto.
-                    channelsDone.insert(channelID)
-                    continue
-                }
-                progressed = true
-                if let next = response.nextCursor {
-                    channelCursors[channelID] = next
-                } else {
-                    channelsDone.insert(channelID)
-                }
-                for entry in response.items {
-                    guard entry.kind == "shorts" || entry.item.type == "short" else { continue }
-                    guard let card = entry.item.asCard else { continue }
-                    let item = Self.makeItem(card)
-                    if followingSeen.insert(item.id).inserted {
-                        followingBuffer.append(item)
-                    }
-                }
+            if !needing.isEmpty {
+                batches += 1
+                await fetchChannelShelves(needing)
             }
-            if !progressed { break }
+            let servedBefore = pageItems.count
+            serveFollowingSlices(from: group, into: &pageItems)
+            stalledRounds = pageItems.count > servedBefore ? 0 : stalledRounds + 1
         }
-        followingBuffer.sort {
-            ($0.publishedAt ?? .distantPast) > ($1.publishedAt ?? .distantPast)
+        // La excepción de la regla dura: si la página quedó corta
+        // y lo ÚNICO que queda por servir en toda la lista es del
+        // último canal servido, se sirve de ese canal (dos
+        // seguidos del mismo creador solo cuando no hay otro).
+        if pageItems.count < Self.followingPageSize,
+           let last = followingLastChannelID,
+           !(channelQueues[last] ?? []).isEmpty {
+            let otherCanServe = channelIDs.contains {
+                $0 != last
+                    && (!(channelQueues[$0] ?? []).isEmpty || !channelsDone.contains($0))
+            }
+            if !otherCanServe {
+                serveFollowingSlices(from: [last], into: &pageItems, allowSameChannel: true)
+            }
         }
-        let pageItems = Array(followingBuffer.prefix(24))
-        followingBuffer.removeFirst(pageItems.count)
-        let hasMore = !followingBuffer.isEmpty
-            || (followingChannelIDs ?? []).contains { !channelsDone.contains($0) }
+        let hasMore = channelQueues.values.contains { !$0.isEmpty }
+            || channelIDs.contains { !channelsDone.contains($0) }
         return ShortPage(
             items: await markSaved(pageItems),
             nextCursor: hasMore ? "agg" : nil
         )
+    }
+
+    /// El siguiente grupo de canales a visitar, en el orden de la
+    /// lista y continuando el barrido donde quedó (con vuelta al
+    /// llegar al final). Un canal entra si tiene cola por servir
+    /// o estante por descargar; el grupo vacío significa que una
+    /// vuelta entera no encontró nada: la lista está agotada.
+    private func collectFollowingGroup(channelIDs: [String]) -> [String] {
+        guard !channelIDs.isEmpty else { return [] }
+        var group: [String] = []
+        var scanned = 0
+        while group.count < Self.followingBatchSize, scanned < channelIDs.count {
+            let channelID = channelIDs[followingScanIndex]
+            followingScanIndex = (followingScanIndex + 1) % channelIDs.count
+            scanned += 1
+            if !(channelQueues[channelID] ?? []).isEmpty
+                || !channelsDone.contains(channelID) {
+                group.append(channelID)
+            }
+        }
+        return group
+    }
+
+    /// Descarga la siguiente página del estante de shorts de cada
+    /// canal de la tanda (en paralelo) y la encola en su cola,
+    /// deduplicada contra todo lo servido o encolado en la
+    /// sesión. Un canal que falla se da por agotado y no bloquea
+    /// al resto; un estante sin nada nuevo y sin cursor que
+    /// avance también.
+    private func fetchChannelShelves(_ batch: [String]) async {
+        let client = self.client
+        let cursors = channelCursors
+        let results = await withTaskGroup(
+            of: (String, SearchResponse?).self
+        ) { group -> [(String, SearchResponse?)] in
+            for channelID in batch {
+                group.addTask {
+                    let response = try? await client.channelTab(
+                        id: channelID, tab: "shorts", cursor: cursors[channelID]
+                    )
+                    return (channelID, response)
+                }
+            }
+            var collected: [(String, SearchResponse?)] = []
+            for await result in group { collected.append(result) }
+            return collected
+        }
+        for (channelID, response) in results {
+            guard let response else {
+                // Un canal que falla (404, privado…) se da por
+                // agotado y no bloquea al resto.
+                channelsDone.insert(channelID)
+                continue
+            }
+            let previousCursor = channelCursors[channelID]
+            if let next = response.nextCursor {
+                channelCursors[channelID] = next
+            } else {
+                channelsDone.insert(channelID)
+            }
+            var newItems: [ShortItem] = []
+            for entry in response.items {
+                guard entry.kind == "shorts" || entry.item.type == "short" else { continue }
+                guard let card = entry.item.asCard else { continue }
+                let item = Self.makeItem(card)
+                if followingSeen.insert(item.id).inserted {
+                    newItems.append(item)
+                }
+            }
+            if !newItems.isEmpty {
+                channelQueues[channelID, default: []].append(contentsOf: newItems)
+            } else if response.nextCursor == nil || response.nextCursor == previousCursor {
+                channelsDone.insert(channelID)
+            }
+        }
+    }
+
+    /// Sirve las rebanadas de un grupo de canales en la página,
+    /// intercaladas de uno en uno: tras cada short, el selector
+    /// avanza al siguiente canal del grupo (en círculo) y elige
+    /// el primero que aún tenga rebanada y cola Y sea distinto
+    /// del último servido. Si todos los candidatos que quedan en
+    /// el grupo son del último canal, la visita se corta aquí y
+    /// el resto de la página lo llenan los siguientes grupos —
+    /// la excepción (servir seguidos del mismo) solo la hace
+    /// `followingPage` cuando no queda otro canal en la lista,
+    /// con `allowSameChannel`.
+    private func serveFollowingSlices(
+        from group: [String], into pageItems: inout [ShortItem], allowSameChannel: Bool = false
+    ) {
+        var servedPerChannel: [String: Int] = [:]
+        var picker = 0
+        while pageItems.count < Self.followingPageSize, !group.isEmpty {
+            var chosenIndex: Int?
+            for offset in 0..<group.count {
+                let index = (picker + offset) % group.count
+                let channelID = group[index]
+                guard (servedPerChannel[channelID] ?? 0) < Self.followingSliceSize,
+                      !(channelQueues[channelID] ?? []).isEmpty
+                else { continue }
+                if allowSameChannel || channelID != followingLastChannelID {
+                    chosenIndex = index
+                    break
+                }
+            }
+            guard let index = chosenIndex else { break }
+            let channelID = group[index]
+            let item = channelQueues[channelID]!.removeFirst()
+            if channelQueues[channelID]!.isEmpty {
+                channelQueues[channelID] = nil
+            }
+            pageItems.append(item)
+            followingLastChannelID = channelID
+            servedPerChannel[channelID, default: 0] += 1
+            picker = (index + 1) % group.count
+        }
     }
 
     /// Búsqueda de shorts (la usa la pestaña Buscar; es de
