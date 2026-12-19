@@ -133,6 +133,14 @@ protocol ShortSource: AnyObject {
     func feedPage(cursor: String?) async throws -> ShortPage
     /// La página «Siguiendo» de la fuente.
     func followingPage(cursor: String?) async throws -> ShortPage
+    /// «Para ti» en recarga MANUAL: `fresh` le dice a la fuente
+    /// que no sirva cachés (el puente de Instagram honra
+    /// `fresh=1` saltándose su SWR, v0.1.4 P0-5). La
+    /// implementación por defecto lo ignora y sirve la página
+    /// normal: solo Instagram tiene caché que saltar.
+    func feedPage(cursor: String?, fresh: Bool) async throws -> ShortPage
+    /// «Siguiendo» en recarga manual; lo mismo que el anterior.
+    func followingPage(cursor: String?, fresh: Bool) async throws -> ShortPage
     /// Resuelve la URL reproducible del ítem para el intento
     /// `attempt` (0 = la primera opción de la escalera; cada
     /// intento siguiente baja un peldaño, como en sousvide
@@ -179,6 +187,14 @@ protocol ShortSource: AnyObject {
 
 extension ShortSource {
     func reportViewing(_ item: ShortItem, watchedSeconds: Double) async {}
+
+    func feedPage(cursor: String?, fresh: Bool) async throws -> ShortPage {
+        try await feedPage(cursor: cursor)
+    }
+
+    func followingPage(cursor: String?, fresh: Bool) async throws -> ShortPage {
+        try await followingPage(cursor: cursor)
+    }
 
     func commentCount(for item: ShortItem) async -> Int? { nil }
 

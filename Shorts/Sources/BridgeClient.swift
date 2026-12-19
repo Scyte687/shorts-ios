@@ -1,15 +1,35 @@
 import Foundation
 import Security
 
-/// Ajustes del puente de Instagram: la URL (por defecto la IP fija
-/// del CT 225 en la LAN) en UserDefaults y el token en el Keychain
-/// (servicio propio, separado del de la sesión de sousvide).
+/// Ajustes del puente de Instagram: la URL en UserDefaults y el
+/// token en el Keychain (servicio propio, separado del de la
+/// sesión de sousvide).
+///
+/// v0.1.4 (fuera de casa): la URL por defecto ya no es la IP de
+/// la LAN — el puente se publica como el resto de servicios de
+/// la casa, `https://igbridge.myhosts.work` (Caddy del CT 208 +
+/// registro A en Cloudflare, verificado desde fuera: 200 con
+/// token, 401 sin él). La app funciona igual en casa y fuera.
+/// Migración amable: si la URL guardada es EXACTAMENTE la vieja
+/// de la LAN, se reemplaza sola por la nueva al leerla — Enrique
+/// no tiene que teclear nada al actualizar.
 enum BridgeSettings {
     private static let urlKey = "bridgeURL"
-    static let defaultURL = "http://10.5.6.239:8931"
+    static let defaultURL = "https://igbridge.myhosts.work"
+    /// La dirección de la LAN que fue el defecto hasta v0.1.3:
+    /// solo se migra si coincide al carácter (una URL editada a
+    /// mano por Enrique manda y no se toca).
+    private static let legacyLANURL = "http://10.5.6.239:8931"
 
     static var baseURLString: String {
-        get { UserDefaults.standard.string(forKey: urlKey) ?? defaultURL }
+        get {
+            let stored = UserDefaults.standard.string(forKey: urlKey)
+            if stored == legacyLANURL {
+                UserDefaults.standard.set(defaultURL, forKey: urlKey)
+                return defaultURL
+            }
+            return stored ?? defaultURL
+        }
         set { UserDefaults.standard.set(newValue, forKey: urlKey) }
     }
 
@@ -60,7 +80,26 @@ enum BridgeError: Error {
         switch self {
         case .server(_, let message): return message
         case .http(let status): return "El puente respondió con un error (\(status))."
-        case .transport(let detail): return "No se pudo conectar con el puente. \(detail)"
+        case .transport(let detail): return detail
+        }
+    }
+
+    /// El mensaje de la casa para un fallo de transporte, SIN el
+    /// texto crudo del NSError (v0.1.4, P1: la banda enseñaba
+    /// «No se pudo conectar con el puente. The request timed
+    /// out.» — el `localizedDescription` en inglés de URLSession).
+    /// Cada código conocido tiene su frase en español; el resto
+    /// cae a una genérica, nunca al texto del sistema.
+    static func transportMessage(for error: URLError) -> String {
+        switch error.code {
+        case .timedOut:
+            return "Instagram está tardando mucho en responder. Inténtalo de nuevo en un momento."
+        case .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed,
+             .notConnectedToInternet, .networkConnectionLost,
+             .dataNotAllowed, .internationalRoamingOff:
+            return "No se pudo conectar con el puente. Revisa tu conexión e inténtalo de nuevo."
+        default:
+            return "No se pudo conectar con el puente."
         }
     }
 }
@@ -160,12 +199,13 @@ actor BridgeClient {
     init() {
         let config = URLSessionConfiguration.default
         // v0.1.3 (frente C): el puente nuevo responde la primera
-        // página en segundos (modo rápido + caché SWR) y sus
-        // muros interiores cortan a los 50 s como muy tarde; un
+        // página en segundos (modo rápido + caché SWR); un
         // timeout de cliente de 120 s solo servía para colgar la
-        // interfaz y acabar en alerta modal. 30 s acompasan: lo
-        // que no volvió en 30 s se enseña en línea («Instagram
-        // está tardando…»), nunca como modal.
+        // interfaz y acabar en alerta modal. v0.1.4 (P0-3): los
+        // muros del puente bajaron a 22/25 s (presupuesto/muro
+        // exterior) y el cliente queda en 30 s, POR ENCIMA de
+        // ellos: lo que el puente corta llega como página
+        // parcial o `throttled`, no como timeout del cliente.
         config.timeoutIntervalForRequest = 30
         self.urlSession = URLSession(configuration: config)
     }
@@ -174,9 +214,13 @@ actor BridgeClient {
         try await request(method: "GET", path: "/status")
     }
 
-    func feed(scope: String, cursor: String?) async throws -> BridgeFeedResponse {
+    func feed(scope: String, cursor: String?, fresh: Bool = false) async throws -> BridgeFeedResponse {
         var query = [URLQueryItem(name: "scope", value: scope)]
         if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
+        // Recarga manual (v0.1.4, P0-5): `fresh=1` le dice al
+        // puente que no sirva su caché SWR — recolecta y
+        // devuelve lo fresco. Solo tiene sentido sin cursor.
+        if fresh, cursor == nil { query.append(URLQueryItem(name: "fresh", value: "1")) }
         return try await request(method: "GET", path: "/feed", query: query)
     }
 
@@ -268,9 +312,13 @@ actor BridgeClient {
         let response: URLResponse
         do {
             (data, response) = try await urlSession.data(for: urlRequest)
+        } catch let urlError as URLError {
+            if urlError.code == .cancelled { throw CancellationError() }
+            // P1 (v0.1.4): jamás el localizedDescription crudo.
+            throw BridgeError.transport(BridgeError.transportMessage(for: urlError))
         } catch {
             if error.isCancellation { throw CancellationError() }
-            throw BridgeError.transport(error.localizedDescription)
+            throw BridgeError.transport("No se pudo conectar con el puente.")
         }
         guard let http = response as? HTTPURLResponse else {
             throw BridgeError.transport("Respuesta no válida.")

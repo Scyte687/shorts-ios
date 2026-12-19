@@ -60,21 +60,32 @@ final class InstagramShortsSource: ShortSource {
                 return .unavailable(status.detail ?? "El puente no está listo (\(status.state)).")
             }
         } catch {
-            return .unavailable((error as? BridgeError)?.userMessage ?? error.localizedDescription)
+            // P1 (v0.1.4): el mensaje del puente ya viene en
+            // español de la casa; el resto cae a una frase
+            // genérica, nunca al localizedDescription crudo.
+            return .unavailable((error as? BridgeError)?.userMessage ?? "No se pudo conectar con el puente.")
         }
     }
 
     func feedPage(cursor: String?) async throws -> ShortPage {
-        try await page(scope: "timeline", cursor: cursor)
+        try await page(scope: "timeline", cursor: cursor, fresh: false)
     }
 
     func followingPage(cursor: String?) async throws -> ShortPage {
-        try await page(scope: "friends", cursor: cursor)
+        try await page(scope: "friends", cursor: cursor, fresh: false)
     }
 
-    private func page(scope: String, cursor: String?) async throws -> ShortPage {
+    func feedPage(cursor: String?, fresh: Bool) async throws -> ShortPage {
+        try await page(scope: "timeline", cursor: cursor, fresh: fresh)
+    }
+
+    func followingPage(cursor: String?, fresh: Bool) async throws -> ShortPage {
+        try await page(scope: "friends", cursor: cursor, fresh: fresh)
+    }
+
+    private func page(scope: String, cursor: String?, fresh: Bool) async throws -> ShortPage {
         do {
-            let response = try await bridge.feed(scope: scope, cursor: cursor)
+            let response = try await bridge.feed(scope: scope, cursor: cursor, fresh: fresh)
             return ShortPage(
                 items: await markSaved(response.items.map(Self.makeItem)),
                 nextCursor: response.nextCursor,
