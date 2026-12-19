@@ -491,8 +491,9 @@ DASH) quedó vieja: el CT 219 tiene hoy una ruta HLS nativa.
   servidor, transparente para la app. La autenticación es el
   MISMO `Authorization: Bearer` del emparejamiento que la app
   ya usa para el motor de descubrimiento: la cabecera viaja
-  en las opciones del `AVURLAsset`
-  (`AVURLAssetHTTPHeaderFieldsKey`), así que AVPlayer la
+  en las opciones del `AVURLAsset` (la clave
+  `AVURLAssetHTTPHeaderFieldsKey` va como literal de cadena:
+  no es una constante pública del SDK), así que AVPlayer la
   manda en la lista y en cada segmento, y también en la
   lectura del manifiesto con la que el pool elige el audio
   ORIGINAL (el mecanismo portado de sousvide v0.2.1 no

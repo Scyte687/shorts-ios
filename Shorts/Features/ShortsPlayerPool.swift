@@ -238,9 +238,13 @@ final class ShortsPlayerPool: ObservableObject {
         // Las cabeceras del asset (v0.1.6: el Bearer de
         // TubeHaus) viajan en las opciones del AVURLAsset:
         // AVPlayer las manda al pedir la lista y cada segmento.
+        // La clave va como LITERAL: «AVURLAssetHTTPHeaderFieldsKey»
+        // no es una constante pública del SDK (a diferencia de
+        // sus hermanas de cookies/user-agent), AVFoundation la
+        // reconoce solo por su nombre como cadena.
         let asset = headers.isEmpty
             ? AVURLAsset(url: url)
-            : AVURLAsset(url: url, options: [AVURLAssetHTTPHeaderFieldsKey: headers])
+            : AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
         playbackHeaders[id] = headers
         let playerItem = AVPlayerItem(asset: asset)
         // Ítem 10/15: sin tope salvo en «compatible», que capa a
