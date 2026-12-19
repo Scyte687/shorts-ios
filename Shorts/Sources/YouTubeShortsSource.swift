@@ -154,7 +154,8 @@ final class YouTubeShortsSource: ShortSource {
                 }
                 for entry in response.items {
                     guard entry.kind == "shorts" || entry.item.type == "short" else { continue }
-                    let item = Self.makeItem(entry.item.asCard)
+                    guard let card = entry.item.asCard else { continue }
+                    let item = Self.makeItem(card)
                     if followingSeen.insert(item.id).inserted {
                         followingBuffer.append(item)
                     }

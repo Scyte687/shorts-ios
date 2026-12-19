@@ -75,7 +75,7 @@ struct RootView: View {
                     .tag(4)
             }
             .tint(.white)
-            .toolbarVisibility(chrome.visible ? .visible : .hidden, for: .tabBar)
+            .toolbar(chrome.visible ? .visible : .hidden, for: .tabBar)
             .animation(.easeInOut(duration: 0.25), value: chrome.visible)
             .onChange(of: selectedTab) { _, tab in
                 // Fuera de los pagers no hay nada que esconder:
