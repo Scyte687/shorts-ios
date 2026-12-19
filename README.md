@@ -1,4 +1,4 @@
-# Shorts (iOS) — v0.1.0
+# Shorts (iOS) — v0.1.1
 
 Cliente iOS nativo (SwiftUI) de videos cortos verticales para Enrique:
 pager a pantalla completa estilo X (llenar = recortar, cero franjas),
@@ -145,6 +145,97 @@ propósito**: se dispara cuando Enrique teclee la contraseña en el
 formulario de un solo uso. Hasta entonces la pestaña de Instagram
 enseña ese estado, sin fingir contenido.
 
+## v0.1.1 (2026-12-18) — la ronda de sus 6 defectos + sus 11 pedidos
+
+Diagnóstico con evidencia y arreglo, ítem por ítem (numeración de
+la ronda):
+
+1. **IG «solo 5 vídeos y siempre los mismos»**: instagrapi pasa
+   `max_id` como query y Meta lo ignora → cada «página» era la
+   misma cabeza de 5 duplicada hasta `amount`. El puente ahora
+   pagina con `max_id` en el CUERPO del POST (verificado: páginas
+   de 10 únicos, solape 0) y lleva un anillo de servidos de 48 h:
+   `clip_seen` NO rota la cabeza (probado), así que al reabrir la
+   app la página 1 sale de más allá de lo ya servido (verificado:
+   solape 0 tras reiniciar el servicio).
+2. **YT repetidos al reabrir**: el motor de TubeHaus solo excluye
+   lo que va en `skip` o tiene señal `sig` en su `seen` (30 días);
+   la app guardaba el skip y la semilla SOLO en memoria y las
+   señales solo salían al cambiar de ítem (el último se perdía, y
+   los handlers del pool se pisaban entre pestañas). Ahora: skip
+   (≤300) y semilla persisten en UserDefaults, los handlers se
+   fijan al aparecer el pager visible, y el visionado en curso se
+   reporta al pasar la app a segundo plano.
+3. **«Este short no se pudo reproducir»**: se resolvía UNA URL
+   por adelantado y un fallo al reproducir condenaba el ítem. La
+   escalera ahora es la de sousvide v0.2.1 POR INTENTOS, guiada
+   por el fallo: documento (AirPlay → manifiesto) →
+   re-resolución HLS → re-resolución SABR → progresivo (en
+   «compatible», manifiesto relegado tras el progresivo). El pool
+   baja peldaños ante `.failed` y `FailedToPlayToEndTime`; el
+   Reintentar manual reinicia la escalera.
+4. **Siguiendo vacío en ambas**: YT — el feed de suscripciones
+   de sousvide consulta `types:["video"]` solamente (visto en su
+   código): jamás trae shorts. Ahora se agrega por canal
+   (`/api/subscriptions` + `/api/channels/:id/shorts`, mezcla por
+   fecha, concurrencia 6, cursores por canal). IG —
+   `friends_reels` es la pestaña «Amigos» (mutuos): vacío por
+   construcción con 0 seguidores. Siguiendo-IG = feed de inicio
+   filtrado a clips (verificado: ítems de cuentas seguidas).
+5. **Alerta CancellationError**: `message(for:)` devuelve nil
+   ante cancelaciones (tarea o URLSession) y ningún camino las
+   enseña ya (modelo, comentarios, ajustes del puente, pool).
+6. **Selector de fuente**: cabecera fija sobre TODO el TabView,
+   pegada al borde superior seguro, en todas las pestañas.
+7. **Seek**: barra inferior arrastrable (con tiempo destino al
+   arrastrar y salto al soltar) + doble toque en tercios
+   (izquierdo −10 s, derecho +10 s, con indicación visual).
+8. **Fotograma a fotograma** en pausa: botones discretos junto
+   al estado de pausa (`step(byCount:)`); si un ítem no puede,
+   no hace nada visible.
+9. **2× al mantener tocado**: toque sostenido sonando = 2,0×;
+   al soltar/pausar/cambiar vuelve a 1×, con pastilla «2×» y sin
+   que la soltada dispare la pausa.
+10. **Mejor calidad**: sin `preferredMaximumResolution` en
+    «auto»/«mejor calidad» (explícito `.zero`). En IG, el puente
+    sirve la mayor rendición de `video_versions` — evidencia: en
+    los reels muestreados las 3 «versiones» eran LA MISMA URL de
+    720×1280 y el manifiesto DASH venía vacío: 720p progresivo es
+    hoy el techo reproducible por AVPlayer en esa superficie.
+11. **Selector solo con logos**: dos burbujas con el glifo de
+    cada plataforma, sin texto (con etiqueta de accesibilidad).
+12. **Cromo auto-oculto**: barra de pestañas, selector, riel y
+    pie se desvanecen tras ~3 s de reproducción; en pausa siempre
+    visibles; con el cromo oculto el primer toque solo lo enseña;
+    doble toque y 2× funcionan con él oculto; al cambiar de ítem
+    reaparece. La barra de progreso queda siempre (es la posición).
+13. **Guardar**: marcador en el riel + pestaña Guardados
+    (rejilla → pager). IG: guardado REAL en la cuenta vía el
+    puente (`media_save`, lista con `feed/saved/`). YT: la lista
+    «Ver más tarde» de sousvide (su biblioteca de playlists).
+14. **Descargar a Fotos**: botón en el riel con progreso y
+    «Guardado en Fotos» al terminar (permiso de solo añadir).
+    IG: el MP4 directo. YT: el progresivo del watch (itag 18,
+    360p, en la muestra); lo que solo existe como HLS adaptable
+    no se puede guardar como archivo y el botón lo dice.
+15. **Preferencia de formato** (port de sousvide v0.2.1):
+    Ajustes → Reproducción → Formato de video (Automático /
+    Compatible (H.264) / Mejor calidad), honrada por la escalera
+    y por el tope de resolución (compatible: 1080 en el lado
+    corto, vertical).
+16. **Zoom con los dedos** estilo Instagram: pellizco hacia el
+    punto entre los dedos (1×–4×) con desplazamiento; al soltar
+    vuelve suave al encuadre completo; mientras hay zoom el
+    pager no cambia de ítem.
+17. **Comentarios a media pantalla**: hoja con detents
+    `.medium`/`.large` que abre en medio; el video sigue sonando
+    y viéndose arriba — ya no se pausa al abrir comentarios.
+
+El puente ganó además un presupuesto de 40 s por recolección:
+si Meta se pone lento devuelve página parcial en vez de colgar
+la petición (pasó tras una hora de sondeos: páginas de 2 s a
+decenas de segundos).
+
 ## La app
 
 - **Pager vertical** (una página por short, snap, autoplay al
@@ -178,3 +269,15 @@ enseña ese estado, sin fingir contenido.
   cargue, el like persista y un comentario publicado aparezca.
 - El llenado estilo X en un short horizontal (recorte) y el modo
   Encajar con su fondo borroso.
+- v0.1.1 (interacción, todo lo que un CI no puede tocar): el
+  scrub de la barra y su burbuja de tiempo; el doble toque por
+  tercios (que el central siga siendo «me gusta» y los laterales
+  no disparen pausa); el sostenido 2× (que no deje la velocidad
+  puesta al soltar ni al cambiar de short); los botones de
+  fotograma en pausa (en HLS sin búfer pueden no moverse: es lo
+  pedido, sin error); el pellizco de zoom (que el pager no cambie
+  de ítem mientras dura y que vuelva suave a 1×); el fundido del
+  cromo a los ~3 s y su regla del primer toque; la hoja de
+  comentarios a media pantalla con el video sonando; guardar y
+  descargar (permiso de Fotos la primera vez) en ambas fuentes;
+  la pestaña Guardados abriendo el pager en el ítem tocado.
