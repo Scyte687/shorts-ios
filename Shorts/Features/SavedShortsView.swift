@@ -56,6 +56,12 @@ struct SavedShortsView: View {
         .task {
             await model.loadInitial()
         }
+        // Frente D (v0.1.3): con un guardado abierto, la vista ES
+        // un pager — se declara pestaña de pager mientras dure
+        // para que el cromo pueda fundirse viendo el video.
+        .onChange(of: openID) { _, id in
+            chrome.setPagerTabActive(id != nil)
+        }
     }
 
     @ViewBuilder

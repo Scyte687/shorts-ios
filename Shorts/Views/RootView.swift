@@ -80,10 +80,9 @@ struct RootView: View {
             .animation(.easeInOut(duration: 0.25), value: chrome.visible)
             .onChange(of: selectedTab) { _, tab in
                 // Fuera de los pagers no hay nada que esconder:
-                // cromo fijo. Los pagers lo reclaman al aparecer.
-                if tab != 0 && tab != 1 {
-                    chrome.setInPager(false)
-                }
+                // cromo fijo. Dentro, cada pager reclama el suyo
+                // con su token (frente D de v0.1.3).
+                chrome.setPagerTabActive(tab == 0 || tab == 1)
             }
 
             sourcePicker

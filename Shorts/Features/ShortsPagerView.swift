@@ -88,7 +88,10 @@ struct ShortsPagerView: View {
             pool.onViewingEnded = { id, watched in
                 model.reportViewing(id: id, watchedSeconds: watched)
             }
-            chrome.setInPager(true)
+            // Frente D: el reclamo del cromo va con token (el
+            // del modelo, único por pager): aparecer reclama,
+            // desaparecer suelta SOLO el suyo.
+            chrome.claimPager(ObjectIdentifier(model))
             chrome.setPlaying(pool.currentIsPlaying)
             // Al volver a la pestaña, el ítem en curso se reafirma
             // (otro pager pudo haber tomado el pool entretanto).
@@ -98,7 +101,7 @@ struct ShortsPagerView: View {
             }
         }
         .onDisappear {
-            chrome.setInPager(false)
+            chrome.releasePager(ObjectIdentifier(model))
         }
         .onChange(of: scenePhase) { _, phase in
             // El visionado en curso se reporta al irse a segundo
@@ -364,7 +367,10 @@ private struct ShortCell: View {
                 // con el cromo visible — botones PEQUEÑOS abajo,
                 // junto a la barra. En v0.1.1 iban en un HStack
                 // centrado con offset: salían grandes en el CENTRO
-                // de la pantalla (P0-3 de v0.1.2).
+                // de la pantalla (P0-3 de v0.1.2). Y en v0.1.2
+                // quedaron a 44 pt del suelo: la píldora flotante
+                // de pestañas los tapaba (frente D de v0.1.3) —
+                // ahora van SOBRE la píldora, con margen.
                 if isCurrent, !pool.currentIsPlaying, pool.player(for: item.id) != nil {
                     VStack {
                         Spacer()
@@ -373,7 +379,7 @@ private struct ShortCell: View {
                             frameStepButton(icon: "forward.frame.fill") { pool.stepFrame(by: 1) }
                         }
                         .frame(maxWidth: .infinity)
-                        .padding(.bottom, 44)
+                        .padding(.bottom, 118)
                     }
                     .opacity(chrome.visible ? 1 : 0)
                     .allowsHitTesting(chrome.visible)
