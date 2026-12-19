@@ -49,6 +49,16 @@ final class ShortsFeedModel: ObservableObject {
     let source: ShortSource
     let mode: Mode
 
+    /// Búfer mínimo que una carga intenta juntar antes de
+    /// conformarse (v0.1.4, P0-4): si una página trae menos y
+    /// hay cursor, el modelo pide la siguiente ENSEGUIDA, sin
+    /// esperar a que Enrique deslice hasta el final de una
+    /// lista famélica (con 1-3 ítems ni hay scroll que lo
+    /// dispare). La auto-continuación está acotada: unas pocas
+    /// páginas por carga, y un vacío frenado la corta.
+    private static let bufferMinimum = 6
+    private static let maxAutoPages = 3
+
     private var cursor: String?
     private var exhausted = false
     private var emptyAppends = 0
@@ -83,7 +93,9 @@ final class ShortsFeedModel: ObservableObject {
         exhausted = false
         emptyAppends = 0
         do {
-            let page = try await fetchPage(cursor: nil)
+            // Recarga = gesto manual (o la primera carga):
+            // fresh — el puente no sirve su caché SWR (P0-5).
+            let page = try await fetchPage(cursor: nil, fresh: true)
             items = Self.dedup(page.items)
             cursor = page.nextCursor
             // Un vacío FRENADO no agota nada ni es «no hay
@@ -91,6 +103,19 @@ final class ShortsFeedModel: ObservableObject {
             // cual y Recargar reintente esta misma página.
             emptyIsThrottled = page.items.isEmpty && page.throttled
             if page.items.isEmpty && !page.throttled { exhausted = true }
+            if page.nextCursor == nil && !page.items.isEmpty
+                && (mode != .feed || source.id == "instagram") {
+                exhausted = true
+            }
+            // P0-4: si la primera página salió famélica y hay
+            // cursor, se sigue pidiendo hasta juntar el búfer.
+            // Salvo vacío FRENADO: ahí Meta está diciendo
+            // «espera» y la auto-continuación sería martillar;
+            // el reintento es el Recargar de Enrique.
+            if !(page.items.isEmpty && page.throttled) {
+                await pumpBuffer()
+            }
+            if !items.isEmpty { emptyIsThrottled = false }
         } catch {
             // Frente C: un fallo de carga (timeout del puente
             // incluido) va al estado vacío en línea si no hay
@@ -108,7 +133,8 @@ final class ShortsFeedModel: ObservableObject {
             return
         }
         do {
-            let page = try await fetchPage(cursor: nil)
+            // Pull-to-refresh = recarga manual: fresh (P0-5).
+            let page = try await fetchPage(cursor: nil, fresh: true)
             let known = Set(items.map(\.id))
             let fresh = page.items.filter { !known.contains($0.id) }
             if !fresh.isEmpty {
@@ -130,30 +156,11 @@ final class ShortsFeedModel: ObservableObject {
         isLoadingMore = true
         defer { isLoadingMore = false }
         do {
-            let page = try await fetchPage(cursor: cursor)
-            cursor = page.nextCursor ?? cursor
-            let known = Set(items.map(\.id))
-            let fresh = page.items.filter { !known.contains($0.id) }
-            items.append(contentsOf: fresh)
-            if page.throttled {
-                // Página cortada por freno del upstream: no
-                // cuenta como remuestreo vacío ni agota el feed
-                // aunque no trajera cursor — el cursor ya quedó
-                // apuntando a la página por reintentar.
-                if !fresh.isEmpty { emptyAppends = 0 }
-            } else if page.nextCursor == nil && fresh.isEmpty {
-                emptyAppends += 1
-                // El feed de inicio no pagina (remuestrea): dos
-                // remuestreos sin nada nuevo = se acabó por ahora.
-                if emptyAppends >= 2 { exhausted = true }
-            } else if page.nextCursor == nil && (mode != .feed || source.id == "instagram") {
-                // Sin cursor no hay más página: en «Siguiendo»,
-                // Buscar y Guardados siempre, y en el «Para ti»
-                // de Instagram también (su cursor es el max_id de
-                // Meta: nil = upstream agotado de verdad).
-                exhausted = true
-            }
-            if !fresh.isEmpty { emptyAppends = 0 }
+            let page = try await fetchPage(cursor: cursor, fresh: false)
+            absorb(page)
+            // P0-4: una página famélica con cursor no espera al
+            // siguiente deslizamiento: se sigue hasta el búfer.
+            await pumpBuffer()
         } catch {
             // Frente C: paginar es fondo. Si el puente va lento,
             // la página simplemente no llega y el siguiente
@@ -161,12 +168,64 @@ final class ShortsFeedModel: ObservableObject {
         }
     }
 
-    private func fetchPage(cursor: String?) async throws -> ShortPage {
+    /// Absorbe una página de continuación: avanza el cursor,
+    /// deduplica contra lo que hay y aplica las reglas de
+    /// agotado de siempre. Devuelve cuántos ítems NUEVOS trajo.
+    @discardableResult
+    private func absorb(_ page: ShortPage) -> Int {
+        cursor = page.nextCursor ?? cursor
+        let known = Set(items.map(\.id))
+        let fresh = page.items.filter { !known.contains($0.id) }
+        items.append(contentsOf: fresh)
+        if page.throttled {
+            // Página cortada por freno del upstream: no
+            // cuenta como remuestreo vacío ni agota el feed
+            // aunque no trajera cursor — el cursor ya quedó
+            // apuntando a la página por reintentar.
+            if !fresh.isEmpty { emptyAppends = 0 }
+        } else if page.nextCursor == nil && fresh.isEmpty {
+            emptyAppends += 1
+            // El feed de inicio no pagina (remuestrea): dos
+            // remuestreos sin nada nuevo = se acabó por ahora.
+            if emptyAppends >= 2 { exhausted = true }
+        } else if page.nextCursor == nil && (mode != .feed || source.id == "instagram") {
+            // Sin cursor no hay más página: en «Siguiendo»,
+            // Buscar y Guardados siempre, y en el «Para ti»
+            // de Instagram también (su cursor es el max_id de
+            // Meta: nil = upstream agotado de verdad).
+            exhausted = true
+        }
+        if !fresh.isEmpty { emptyAppends = 0 }
+        return fresh.count
+    }
+
+    /// La auto-continuación de P0-4: mientras la lista quede
+    /// por debajo del búfer mínimo y haya cadena viva, pide la
+    /// siguiente página ENSEGUIDA. Acotada a `maxAutoPages` por
+    /// carga y cortada por un vacío frenado (Meta diciendo
+    /// «espera»: nada de martillar) o por un error (fondo: se
+    /// traga, como el loadMore de siempre).
+    private func pumpBuffer() async {
+        var auto = 0
+        while items.count < Self.bufferMinimum,
+              cursor != nil, !exhausted, auto < Self.maxAutoPages {
+            auto += 1
+            do {
+                let page = try await fetchPage(cursor: cursor, fresh: false)
+                let added = absorb(page)
+                if added == 0 && page.throttled { break }
+            } catch {
+                break
+            }
+        }
+    }
+
+    private func fetchPage(cursor: String?, fresh: Bool) async throws -> ShortPage {
         switch mode {
         case .feed:
-            return try await source.feedPage(cursor: cursor)
+            return try await source.feedPage(cursor: cursor, fresh: fresh)
         case .following:
-            return try await source.followingPage(cursor: cursor)
+            return try await source.followingPage(cursor: cursor, fresh: fresh)
         case .search(let query):
             guard let youtube = source as? YouTubeShortsSource else {
                 throw ShortSourceError.unsupported
@@ -341,7 +400,10 @@ final class ShortsFeedModel: ObservableObject {
         case let error as BridgeError:
             return error.userMessage
         default:
-            return error.localizedDescription
+            // P1 (v0.1.4): el defecto jamás es el texto crudo
+            // del error del sistema (salía en inglés en la
+            // banda y en los estados). Genérico de la casa.
+            return "Algo falló. Inténtalo de nuevo."
         }
     }
 }
