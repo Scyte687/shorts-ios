@@ -1,4 +1,4 @@
-# Shorts (iOS) — v0.1.2
+# Shorts (iOS) — v0.1.3
 
 Cliente iOS nativo (SwiftUI) de videos cortos verticales para Enrique:
 pager a pantalla completa estilo X (llenar = recortar, cero franjas),
@@ -291,6 +291,81 @@ pudo probar casi nada. Causa raíz y arreglo, fallo por fallo:
   en `loadMore`, una página frenada no cuenta como remuestreo
   vacío ni agota el feed.
 
+## v0.1.3 (2026-12-18) — «tienes que mejorar el puente»
+
+Enrique probó la v0.1.2: mejor, pero Instagram tardaba ~1 min
+en enseñar el primer reel, cambiar de YouTube a Instagram
+obligaba a re-teclear los datos del puente, el cromo nunca se
+escondía (y los botones de fotograma quedaban tapados), los
+timeout del puente salían como alerta modal y el riel de
+YouTube no enseñaba cuántos comentarios hay. Cinco frentes:
+
+- **A. El puente es lento → /feed rápido + caché SWR.** Medido
+  ANTES en frío: **16,3 s** para la primera respuesta de /feed,
+  con 1 solo ítem nuevo (la recolección caminaba páginas
+  profundas contra el anillo de servidos antes de responder).
+  Ahora: (1) la primera página se recolecta en MODO RÁPIDO —
+  presupuesto de 8 s y tope de 2 páginas — y se devuelve en
+  cuanto una página trae algo nuevo; el relleno profundo queda
+  para el loadMore (páginas con cursor, como antes); si la
+  cabeza entera ya estaba servida, se sigue con la recolección
+  completa de siempre. (2) Caché stale-while-revalidate por
+  scope: la última primera página buena se sirve AL INSTANTE y
+  se refresca por detrás en un hilo (una recolección completa;
+  un solo refresco por scope a la vez; los fallos de fondo se
+  tragan). La marca `throttled` y los muros de v0.1.2 se
+  quedan, y el contrato de /feed NO cambia (misma forma
+  `{items, nextCursor, throttled}`). Medido DESPUÉS, mismo
+  /feed en frío tras reiniciar el servicio: **2,4 s** (2
+  ítems: la cabeza de Meta está muy pegada esta noche); la
+  segunda llamada, ya con SWR: **0,001 s**. El reemplazo de la
+  caché por el refresco de fondo no se observó dentro de la
+  ventana de 50 s de la medición (Meta lento esta noche; el
+  refresco es best-effort y cada apertura lo vuelve a lanzar).
+- **B. Los datos del puente no quedaban.** Los campos de
+  Ajustes eran `@State` fotografiados al crear la vista: el
+  selector de fuente cambia el conjunto de pestañas y la
+  sección podía renacer con la foto vieja (el token salía
+  VACÍO aunque siguiera guardado), y el guardado escribía lo
+  que hubiera en el campo — con el setter tratando el vacío
+  como «borrar el token»: un toque en «Guardar y comprobar»
+  con el campo vacío borraba un token bueno y la fuente
+  Instagram caía. Ahora el almacén (`BridgeSettings`) es la
+  fuente de verdad y los campos se RELEEN en cada aparición
+  (el token se ve enmascarado); guardar con el campo vacío
+  conserva el token guardado, y borrarlo es un botón explícito
+  («Borrar token») con su indicador «Token guardado».
+- **C. Sin alertas modales por lentitud.** El pager tenía un
+  `.alert` alimentado por `errorMessage` del modelo: cualquier
+  fallo de fondo (paginar, refrescar, una acción revertida) —
+  p. ej. «No se pudo conectar con el puente. The request timed
+  out.» — salía modal encima del video. Fuera el `.alert`: los
+  fallos de carga van al estado vacío EN LÍNEA
+  (`loadErrorMessage`, con Recargar) o se tragan en silencio
+  si ya hay ítems en pantalla; los de acciones revertidas van
+  a una banda transitoria que se va sola a los 3,5 s. Y el
+  timeout del cliente del puente baja de 120 s a 30 s,
+  acompasado al puente nuevo.
+- **D. El cromo nunca se escondía.** `inPager` era UN Bool
+  compartido por todos los pagers (Para ti y Siguiendo viven
+  a la vez en el TabView): el `setInPager(false)` del pager
+  saliente podía aterrizar DESPUÉS del `true` del entrante y
+  la guarda de `scheduleHide()` no pasaba jamás — el
+  temporizador de 3 s ni se creaba. Ahora cada pager reclama
+  el cromo con un TOKEN propio (un conjunto: el orden no
+  importa), la raíz declara si la pestaña activa es de pager,
+  y el fundido reverifica todo al disparar. Y los botones de
+  fotograma suben de 44 a 118 pt del suelo: la píldora
+  flotante de pestañas ya no los tapa en pausa.
+- **E. YouTube sin conteo de comentarios en el riel.** El feed
+  (TubeHaus) no lo trae. Si el documento de watch lo trae
+  (`counts.comments`, decodificado desde esta versión), la
+  resolución lo vuelca al ítem; si no, al hacerse un ítem
+  actual se pide el conteo al endpoint de comentarios — que
+  sí devuelve `commentCount` — SOLO de ese ítem, una vez por
+  ítem, cacheado en la fuente. Instagram ya lo traía en el
+  feed y no cambia.
+
 ## La app
 
 - **Pager vertical** (una página por short, snap, autoplay al
@@ -347,3 +422,17 @@ pudo probar casi nada. Causa raíz y arreglo, fallo por fallo:
   **pegado arriba del todo**; con Instagram frenado por Meta,
   el vacío dice «Instagram está tardando…» y Recargar trae los
   reels cuando el freno afloja (no «No hay shorts»).
+- v0.1.3 (lo que esta ronda corrige): **Instagram enseña el
+  primer reel en segundos**, no en ~1 min (primera apertura
+  tras instalar puede tardar un poco más: la caché del puente
+  nace vacía); cambiar YouTube→Instagram **ya no pide los
+  datos del puente** (en Ajustes se ve «Token guardado» y el
+  campo se rellena solo, enmascarado); viendo un video sin
+  tocar, **todo el cromo se desvanece a los ~3 s** (píldora,
+  selector, riel) y en pausa los botones de fotograma quedan
+  **sobre la píldora**, alcanzables; **ninguna alerta modal**
+  por lentitud del puente — a lo sumo el estado «Instagram
+  está tardando…» en línea o una banda que se va sola; el riel
+  de **YouTube enseña el número de comentarios** sin abrir la
+  hoja (puede tardar un instante tras asentarse el short: se
+  pide solo de ese ítem).
