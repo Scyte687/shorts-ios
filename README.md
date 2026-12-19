@@ -1,4 +1,4 @@
-# Shorts (iOS) — v0.1.1
+# Shorts (iOS) — v0.1.2
 
 Cliente iOS nativo (SwiftUI) de videos cortos verticales para Enrique:
 pager a pantalla completa estilo X (llenar = recortar, cero franjas),
