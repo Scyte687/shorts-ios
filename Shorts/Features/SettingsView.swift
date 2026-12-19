@@ -5,6 +5,7 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject private var session: SessionStore
     @AppStorage("fillModeDefault") private var fillModeDefaultRaw = FillMode.fill.rawValue
+    @AppStorage(PlaybackPreferences.formatPreferenceKey) private var formatPreference = "auto"
 
     var body: some View {
         NavigationStack {
@@ -14,10 +15,15 @@ struct SettingsView: View {
                         Text("Llenar la pantalla").tag(FillMode.fill.rawValue)
                         Text("Encajar completo").tag(FillMode.fit.rawValue)
                     }
+                    Picker("Formato de video", selection: $formatPreference) {
+                        Text("Automático").tag("auto")
+                        Text("Compatible (H.264)").tag("compatible")
+                        Text("Mejor calidad").tag("best")
+                    }
                 } header: {
                     Text("Reproducción")
                 } footer: {
-                    Text("«Llenar» recorta el video como en X, sin franjas. «Encajar» lo enseña entero sobre su propio fondo borroso. Puedes cambiarlo en cada video desde el riel de acciones.")
+                    Text("«Llenar» recorta el video como en X, sin franjas. «Encajar» lo enseña entero sobre su propio fondo borroso. Puedes cambiarlo en cada video desde el riel de acciones.\n\nEl formato es el de sousvide: «Compatible (H.264)» fuerza la ruta segura de códecs (tope 1080p y el manifiesto directo al final de la escalera) — la salida para los shorts que no reproducen. «Mejor calidad» no capa nada: la variante más alta manda.")
                 }
 
                 TubeHausPairingSection()
@@ -252,7 +258,11 @@ private struct BridgeSection: View {
                 statusText = "Estado del puente: \(status.state). \(status.detail ?? "")"
             }
         } catch {
-            statusText = (error as? BridgeError)?.userMessage ?? error.localizedDescription
+            // Una cancelación (salir de Ajustes a mitad de la
+            // comprobación) no es un fallo que enseñar.
+            statusText = error.isCancellation
+                ? nil
+                : ((error as? BridgeError)?.userMessage ?? error.localizedDescription)
         }
     }
 }

@@ -17,6 +17,7 @@ final class ShortsFeedModel: ObservableObject {
         case feed
         case following
         case search(String)
+        case saved
     }
 
     @Published private(set) var items: [ShortItem] = []
@@ -108,7 +109,11 @@ final class ShortsFeedModel: ObservableObject {
                 // El feed de inicio no pagina (remuestrea): dos
                 // remuestreos sin nada nuevo = se acabó por ahora.
                 if emptyAppends >= 2 { exhausted = true }
-            } else if page.nextCursor == nil && mode != .feed {
+            } else if page.nextCursor == nil && (mode != .feed || source.id == "instagram") {
+                // Sin cursor no hay más página: en «Siguiendo»,
+                // Buscar y Guardados siempre, y en el «Para ti»
+                // de Instagram también (su cursor es el max_id de
+                // Meta: nil = upstream agotado de verdad).
                 exhausted = true
             }
             if !fresh.isEmpty { emptyAppends = 0 }
@@ -128,6 +133,8 @@ final class ShortsFeedModel: ObservableObject {
                 throw ShortSourceError.unsupported
             }
             return try await youtube.searchPage(query: query, cursor: cursor)
+        case .saved:
+            return try await source.savedPage(cursor: cursor)
         }
     }
 
@@ -191,6 +198,32 @@ final class ShortsFeedModel: ObservableObject {
         await toggleLike(item)
     }
 
+    /// Guardar/quitar de guardados, optimista como el «me gusta».
+    /// En la pestaña Guardados, quitar un ítem lo saca de la
+    /// lista en el acto (ya no pertenece a ella).
+    func toggleSaved(_ item: ShortItem) async {
+        guard let index = items.firstIndex(where: { $0.id == item.id }) else { return }
+        let target = !items[index].isSaved
+        items[index].isSaved = target
+        if mode == .saved, !target {
+            items.remove(at: index)
+        }
+        do {
+            try await source.setSaved(item, saved: target)
+        } catch {
+            if mode == .saved, !target {
+                // Reinsertar donde estaba si la fuente dijo que no.
+                items.insert(item, at: min(index, items.count))
+                if let restored = items.firstIndex(where: { $0.id == item.id }) {
+                    items[restored].isSaved = true
+                }
+            } else if let current = items.firstIndex(where: { $0.id == item.id }) {
+                items[current].isSaved = !target
+            }
+            errorMessage = Self.message(for: error)
+        }
+    }
+
     func toggleFollowing(_ item: ShortItem) async {
         guard let index = items.firstIndex(where: { $0.id == item.id }) else { return }
         let target = !(items[index].following ?? false)
@@ -225,7 +258,14 @@ final class ShortsFeedModel: ObservableObject {
         return items.filter { seen.insert($0.id).inserted }
     }
 
-    static func message(for error: Error) -> String {
+    /// El mensaje enseñable de un error, o nil si NO debe
+    /// enseñarse: las cancelaciones (de tarea o de URLSession)
+    /// nunca son un fallo para el usuario — son la app
+    /// interrumpiendo su propio trabajo al cambiar de ítem o de
+    /// pestaña (en v0.1.0 salía la alerta «(Swift.CancellationError
+    /// error 1.)»).
+    static func message(for error: Error) -> String? {
+        if error.isCancellation { return nil }
         switch error {
         case let error as ShortSourceError:
             return error.userMessage
