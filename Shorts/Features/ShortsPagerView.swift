@@ -311,14 +311,23 @@ private struct ShortCell: View {
                         .shadow(color: .black.opacity(0.5), radius: 10)
                 }
 
-                // Ítem 8: fotograma a fotograma, solo en pausa.
+                // Ítem 8: fotograma a fotograma, solo en pausa y
+                // con el cromo visible — botones PEQUEÑOS abajo,
+                // junto a la barra. En v0.1.1 iban en un HStack
+                // centrado con offset: salían grandes en el CENTRO
+                // de la pantalla (P0-3 de v0.1.2).
                 if isCurrent, !pool.currentIsPlaying, pool.player(for: item.id) != nil {
-                    HStack(spacing: 44) {
-                        frameStepButton(icon: "backward.frame.fill") { pool.stepFrame(by: -1) }
-                        frameStepButton(icon: "forward.frame.fill") { pool.stepFrame(by: 1) }
+                    VStack {
+                        Spacer()
+                        HStack(spacing: 16) {
+                            frameStepButton(icon: "backward.frame.fill") { pool.stepFrame(by: -1) }
+                            frameStepButton(icon: "forward.frame.fill") { pool.stepFrame(by: 1) }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.bottom, 44)
                     }
-                    .offset(y: 88)
                     .opacity(chrome.visible ? 1 : 0)
+                    .allowsHitTesting(chrome.visible)
                 }
 
                 if let seekFlash {
@@ -545,9 +554,9 @@ private struct ShortCell: View {
     private func frameStepButton(icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 20, weight: .semibold))
+                .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(.white)
-                .frame(width: 46, height: 46)
+                .frame(width: 34, height: 34)
                 .background(.black.opacity(0.4), in: Circle())
         }
     }

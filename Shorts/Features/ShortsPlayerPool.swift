@@ -356,14 +356,42 @@ final class ShortsPlayerPool: ObservableObject {
     }
 
     /// Un fotograma adelante/atrás sobre el ítem actual, solo en
-    /// pausa. Si el ítem no puede (HLS aún sin búfer), `step` no
-    /// hace nada visible — y así se queda: sin errores.
+    /// pausa. En v0.1.1 era `item.step(byCount:)`, que en HLS
+    /// prácticamente no responde (P0-3 de v0.1.2: los botones «no
+    /// hacían nada»). Ahora es un seek preciso de ±1/fps con
+    /// tolerancias cero; el fps sale del `nominalFrameRate` de la
+    /// pista de video (cacheado por ítem) y si no se conoce se
+    /// asume 30. Si el ítem no puede, el seek no hace nada visible
+    /// — y así se queda: sin errores.
     func stepFrame(by count: Int) {
         guard let currentID, let player = players[currentID],
               player.timeControlStatus == .paused,
               let item = playerItems[currentID]
         else { return }
-        item.step(byCount: count)
+        let fps = frameRate(for: currentID, item: item)
+        let step = 1.0 / Double(fps > 1 ? fps : 30)
+        let now = player.currentTime().seconds
+        guard now.isFinite else { return }
+        var target = now + step * Double(count)
+        let duration = item.duration.seconds
+        if duration.isFinite, duration > 0 {
+            target = min(target, duration)
+        }
+        target = max(target, 0)
+        player.seek(
+            to: CMTime(seconds: target, preferredTimescale: 600),
+            toleranceBefore: .zero,
+            toleranceAfter: .zero
+        )
+    }
+
+    private var frameRateCache: [String: Float] = [:]
+
+    private func frameRate(for id: String, item: AVPlayerItem) -> Float {
+        if let cached = frameRateCache[id] { return cached }
+        let rate = item.asset.tracks(withMediaType: .video).first?.nominalFrameRate ?? 0
+        if rate > 1 { frameRateCache[id] = rate }
+        return rate
     }
 
     /// Toque sostenido = 2× mientras dura. Solo si el ítem está
