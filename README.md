@@ -1,4 +1,4 @@
-# Shorts (iOS) — v0.1.3
+# Shorts (iOS) — v0.1.4
 
 Cliente iOS nativo (SwiftUI) de videos cortos verticales para Enrique:
 pager a pantalla completa estilo X (llenar = recortar, cero franjas),
@@ -366,6 +366,79 @@ YouTube no enseñaba cuántos comentarios hay. Cinco frentes:
   ítem, cacheado en la fuente. Instagram ya lo traía en el
   feed y no cambia.
 
+## v0.1.4 (2026-12-18) — el feed famélico y el puente fuera de casa
+
+Enrique probó la v0.1.3: «Para ti» de Instagram cargó UN
+video y «Siguiendo» 3, Actualizar enseñaba lo mismo, la banda
+seguía escupiendo «The request timed out.» y la píldora no se
+escondía. Y cazó otra: fuera de casa la app moría, porque el
+puente vivía en una IP de la LAN. Causas y arreglos:
+
+- **P0. El feed famélico era el SISTEMA, no un síntoma.**
+  (1) El anillo de servidos (48 h / 600 pks) tras un día de
+  sondeos contenía media cabeza de Meta: casi todo lo «nuevo»
+  caía filtrado como ya servido. Ahora su ventana es de **2 h
+  / 200 pks** — su trabajo es no repetir dentro de una sesión
+  de paginación, no vetar el feed dos días — y si la cabeza
+  entera cae filtrada, el colector **cava más profundo en la
+  misma respuesta**. (2) El modo rápido se rendía con ≥1 ítem:
+  ahora sale pronto solo con un búfer útil (**≥6**); con menos
+  y cursor vivo, **sigue recolectando en la misma respuesta**
+  hasta el presupuesto entero, y un cuelgue dentro de la fase
+  rápida se reintenta con el presupuesto completo en vez de
+  rendir la página. (3) Los muros estaban desalineados
+  (puente 40/50 s contra cliente 30 s = timeout del cliente
+  con su banda): ahora presupuesto **22 s**, muro exterior
+  **25 s**, cliente 30 s — /feed responde siempre en ≤ ~25 s
+  (página, parcial con cursor vivo o `throttled`). (4) La app
+  se conformaba: si una página trae <6 ítems y hay cursor, el
+  modelo pide la siguiente **enseguida** (auto-continuación
+  acotada, cortada por un vacío frenado). (5) «Actualizar»
+  servía la foto vieja de la SWR: la recarga manual manda
+  **`fresh=1`**, el puente lo honra recolectando de verdad y
+  actualizando la caché. **Medido** tras desplegar (anillo aún
+  con las entradas de la tarde): /feed frío pidiendo 10 →
+  **7,8 s, 10 ítems únicos, cursor vivo** (la v0.1.3 midió
+  16,3 s y 1 ítem en su frío); `fresh=1` → 12,5 s con **10 de
+  10 ítems distintos** de la llamada anterior.
+- **El puente fuera de casa.** Publicado como sus hermanos:
+  bloque `@igbridge` en el Caddy del CT 208 (tras hermes,
+  `reverse_proxy 10.5.6.239:8931`, TLS wildcard por DNS-01 de
+  Cloudflare) y registro **A `igbridge.myhosts.work` →
+  207.135.137.36** en Cloudflare, idéntico a sousvide/tubehaus
+  (DNS público por nombre; en la LAN resuelve por el público
+  y entra por hairpin, como sousvide — hermes usa además
+  rewrite de AdGuard, igbridge no la necesita). El 8931 no
+  sale en claro: fuera solo existe el 443 de Caddy. Y al
+  salir a internet, **ningún endpoint responde sin el
+  Bearer**: hasta `/health` quedó tras el token. Verificado
+  desde fuera de la LAN: con token → **200 `ready`**; sin
+  token → **401**. La app estrena URL por defecto
+  `https://igbridge.myhosts.work` y **migra sola** la URL
+  guardada si es exactamente la vieja de la LAN.
+- **P1. Nada de texto crudo de error.** La banda enseñaba
+  «No se pudo conectar con el puente. The request timed
+  out.»: el `localizedDescription` de URLSession pegado a la
+  frase. Ahora cada transporte mapea sus códigos a español de
+  la casa (timeout → «Instagram está tardando mucho en
+  responder…») y el defecto del modelo es una frase genérica,
+  nunca el texto del sistema. Barrido completo: puente,
+  sousvide, TubeHaus, login, Ajustes y descargas.
+- **P2. La píldora, mecanismo nuevo.** El de v0.1.3 seguía
+  sin esconder en el dispositivo. Dos cosas: el estado
+  compartido entre pagers (reclamos + un Bool escrito por dos
+  vistas) se elimina — el temporizador vive en el
+  controlador, lo reinician solo interacciones reales y cada
+  bandera tiene UN escritor (la raíz declara la pestaña; la
+  vista de Guardados, su pager) — y una causa concreta del
+  «resucita solo»: al final de cada bucle el reproductor
+  pasa un instante por `.paused` (fin de ítem + seek a cero
+  + re-play) y el `setPlaying(false)` viejo re-enseñaba el
+  cromo **al instante**, en cada vuelta de un reel de
+  7-20 s. La pausa ahora se confirma con **0,7 s de
+  gracia**: el parpadeo no re-enseña nada y la pausa de
+  verdad enseña el cromo en menos de un segundo.
+
 ## La app
 
 - **Pager vertical** (una página por short, snap, autoplay al
@@ -436,3 +509,14 @@ YouTube no enseñaba cuántos comentarios hay. Cinco frentes:
   de **YouTube enseña el número de comentarios** sin abrir la
   hoja (puede tardar un instante tras asentarse el short: se
   pide solo de ese ítem).
+- v0.1.4 (lo que esta ronda corrige): el «Para ti» de
+  Instagram **llena la lista** (ya no 1-3 reels) y deslizar
+  sigue trayendo nuevos sin repetir la cabeza; **Actualizar
+  trae reels distintos** de verdad; la banda de error sale
+  **solo en español** (nada de «The request timed out.»);
+  **fuera de casa** (datos o otra Wi-Fi) Instagram funciona
+  igual que en casa, sin tocar Ajustes (la URL se migró
+  sola a igbridge.myhosts.work); y la píldora **se esconde
+  a los ~3 s** viendo un reel — también en bucles cortos,
+  sin resucitar en cada vuelta — y en pausa vuelve en menos
+  de un segundo.
