@@ -236,6 +236,61 @@ si Meta se pone lento devuelve página parcial en vez de colgar
 la petición (pasó tras una hora de sondeos: páginas de 2 s a
 decenas de segundos).
 
+## v0.1.2 (2026-12-18) — la ronda de arreglo: la v0.1.1 rompió lo básico
+
+Enrique probó la v0.1.1 en su Dúo y el pager quedó fijo: no
+pudo probar casi nada. Causa raíz y arreglo, fallo por fallo:
+
+- **P0-1. El pager no paginaba.** En v0.1.0 la superficie solo
+  tenía gestos de toque; la v0.1.1 añadió un
+  `DragGesture(minimumDistance: 0)` SIMULTÁNEO sobre toda la
+  pantalla (detector del 2× sostenido y del desplazamiento del
+  zoom): reconoce en el mismo toque y le disputa cada
+  deslizamiento vertical al ScrollView. Encima, el bloqueo del
+  scroll durante el zoom colgaba de un `onEnded` que una
+  cancelación del gesto podía saltarse — `.scrollDisabled`
+  para siempre. Arbitraje rehecho con una regla: **el scroll
+  manda**. Fuera el DragGesture: el 2× es ahora un
+  `LongPressGesture` (`maximumDistance` 12: mover el dedo lo
+  cancela y cede al pager; el scroll también lo cancela), y el
+  bloqueo por pellizco cuelga de un `@GestureState`, que iOS
+  resetea SIEMPRE al terminar o cancelarse el gesto, con redes
+  extra (al cambiar de ítem y al desaparecer la celda el
+  bloqueo se suelta). El desplazamiento del encuadre en el zoom
+  sigue al ancla del pellizco. El pager pagina como en v0.1.0.
+- **P0-2. La barra se veía pero no se podía arrastrar.** Su
+  `DragGesture` era un gesto normal dentro del ScrollView: el
+  pan del scroll gana ese arbitraje y el arrastre se cancelaba
+  al instante. Ahora es `highPriorityGesture` (el arrastre que
+  empieza sobre la barra es de la barra) con área táctil de
+  30 pt aunque la línea visible mida 3.
+- **P0-3. Fotograma «no hacía nada» y salía en el centro.** Dos
+  causas: `step(byCount:)` en HLS prácticamente no responde, y
+  los botones iban en un HStack centrado con offset — en medio
+  de la pantalla y grandes. Ahora: seek preciso de ±1/fps
+  (`nominalFrameRate` de la pista, tolerancias cero, 30 fps si
+  no se conoce) y botones pequeños (34 pt) ABAJO junto a la
+  barra, solo en pausa y con el cromo visible.
+- **P1-4. El selector «seguía en medio».** El ZStack lo colocaba
+  dentro del área segura, flotando bajo la hora. Ahora ignora
+  el área segura superior con padding fijo de 12 pt desde el
+  borde físico, en todas las pestañas.
+- **P1-5. Instagram «no carga».** Dos frentes, dos causas
+  probadas. PUENTE: el presupuesto de 40 s solo se chequeaba
+  ENTRE páginas, y el `_send_private_request` del instagrapi
+  instalado llama `requests` SIN `timeout=` (leído en su
+  código): una sola página frenada colgaba /feed para siempre
+  (medido: 90 s sin cuerpo con /status sano). El acotado ahora
+  es de punta a punta — muro duro por página (el presupuesto
+  que quede), chequeo entre páginas y muro exterior en
+  `call_ig` (50 s feeds, 30 s acciones) — y la respuesta lleva
+  `throttled`: frenado ≠ sin contenido; una respuesta frenada
+  no se cachea. APP: un vacío con `throttled` ya NO marca
+  `exhausted` ni enseña «No hay shorts»: enseña «Instagram
+  está tardando mucho…» y Recargar reintenta la misma página;
+  en `loadMore`, una página frenada no cuenta como remuestreo
+  vacío ni agota el feed.
+
 ## La app
 
 - **Pager vertical** (una página por short, snap, autoplay al
@@ -281,3 +336,14 @@ decenas de segundos).
   comentarios a media pantalla con el video sonando; guardar y
   descargar (permiso de Fotos la primera vez) en ambas fuentes;
   la pestaña Guardados abriendo el pager en el ítem tocado.
+- v0.1.2 (lo que esta ronda corrige — verificar PRIMERO):
+  **el pager vuelve a paginar** deslizando (es EL arreglo);
+  deslizar empezando justo tras un pellizco o un sostenido 2×
+  también pagina (ningún bloqueo queda enganchado); la barra
+  de progreso **sí se arrastra** ahora (área grande, con su
+  burbuja de tiempo destino); los botones de fotograma están
+  **abajo y pequeños**, solo en pausa, y el fotograma se mueve
+  de verdad (seek ±1/fps); el selector YouTube/Instagram va
+  **pegado arriba del todo**; con Instagram frenado por Meta,
+  el vacío dice «Instagram está tardando…» y Recargar trae los
+  reels cuando el freno afloja (no «No hay shorts»).

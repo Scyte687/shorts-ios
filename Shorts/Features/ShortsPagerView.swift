@@ -459,12 +459,10 @@ private struct ShortCell: View {
                 }
                 let start = zoomStartScale ?? 1
                 zoomScale = min(max(start * value.magnification, 1), 4)
-                let maxX = geo.size.width * (zoomScale - 1) / 2
-                let maxY = geo.size.height * (zoomScale - 1) / 2
-                zoomOffset = CGSize(
-                    width: min(max((value.anchor.x - value.startAnchor.x) * geo.size.width, -maxX), maxX),
-                    height: min(max((value.anchor.y - value.startAnchor.y) * geo.size.height, -maxY), maxY)
-                )
+                // MagnifyGesture no expone el ancla viva (solo
+                // startAnchor): el zoom va hacia el punto del
+                // pellizco vía zoomAnchor, sin desplazamiento.
+                zoomOffset = .zero
             }
             .onEnded { _ in
                 resetZoom()
