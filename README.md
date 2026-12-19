@@ -1,4 +1,4 @@
-# Shorts (iOS) — v0.1.4
+# Shorts (iOS) — v0.1.5
 
 Cliente iOS nativo (SwiftUI) de videos cortos verticales para Enrique:
 pager a pantalla completa estilo X (llenar = recortar, cero franjas),
@@ -439,6 +439,38 @@ puente vivía en una IP de la LAN. Causas y arreglos:
   gracia**: el parpadeo no re-enseña nada y la pausa de
   verdad enseña el cromo en menos de un segundo.
 
+## v0.1.5 (2026-12-18) — el «Siguiendo» de YouTube sale de la lista propia
+
+Cambio único de la ronda: la lista de canales que agrega el
+«Siguiendo» de YouTube ya no sale por defecto de las
+suscripciones de sousvide, sino de la lista PROPIA de la casa
+— el cruce cuentas de Instagram → canales de YouTube (quién
+sigue Enrique de verdad en su consumo de cortos), puntuado en
+el servidor y servido como JSON estático en
+`shortsdata.myhosts.work` (~500 entradas con su `clase`:
+«claro»/«dudoso»/«sin_canal»).
+
+- **Cliente nuevo (`ChannelListClient`)**: descarga el JSON
+  con decodificación tolerante (`canal_youtube` y su
+  `channel_id` pueden venir nulos o ausentes en las entradas
+  sin canal) y se queda con los `channel_id` no vacíos de las
+  entradas «claro» y «dudoso», EN EL ORDEN DEL ARCHIVO
+  (puntaje descendente) y sin duplicados. Timeout de ~15 s.
+- **Caché persistente** en UserDefaults
+  (`shortsdataChannelIDs.v1`): si la red responde 200 con
+  lista útil, la guarda y la devuelve; si la red falla, se
+  devuelve la caché; solo sin red útil NI caché la
+  resolución devuelve nil.
+- **Respaldo intacto**: con nil, `followingPage` cae al
+  comportamiento de siempre — los ids de
+  `client.subscriptions()` de sousvide, propagando su error
+  si eso también falla. El resto de la agregación no cambia:
+  tandas de 6 canales, cursores por canal, mezcla por fecha.
+  Y el reparto tampoco: sousvide sigue siendo la cuenta de
+  reproducción, «me gusta», guardar y comentarios; la lista
+  propia solo decide QUÉ canales se agregan y no se escribe
+  nada en sousvide con ella.
+
 ## La app
 
 - **Pager vertical** (una página por short, snap, autoplay al
@@ -520,3 +552,12 @@ puente vivía en una IP de la LAN. Causas y arreglos:
   a los ~3 s** viendo un reel — también en bucles cortos,
   sin resucitar en cada vuelta — y en pausa vuelve en menos
   de un segundo.
+- v0.1.5 (lo que esta ronda cambia): el «Siguiendo» de
+  YouTube agrega los canales de la **lista propia** (los de
+  sus cuentas de Instagram cruzadas a YouTube), no solo los
+  de sus suscripciones — deben aparecer shorts de canales a
+  los que NO está suscrito en YouTube pero sí sigue en
+  Instagram; sin conexión (o con el servidor de la lista
+  caído) el «Siguiendo» sigue cargando igual que antes,
+  primero de la caché de la lista y, si nunca se descargó,
+  de las suscripciones de sousvide.

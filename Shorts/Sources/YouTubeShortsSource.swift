@@ -29,6 +29,9 @@ final class YouTubeShortsSource: ShortSource {
 
     private let client: APIClient
     private let tubehaus = TubeHausClient()
+    /// La lista propia de canales del «Siguiendo» (v0.1.5): la
+    /// resuelve `ChannelListClient` (red → su caché → nil).
+    private let channelList = ChannelListClient()
 
     /// Ids ya enseñados (el `skip` de TubeHaus) y la semilla (el
     /// último short terminado o con «me gusta»). Su motor SOLO
@@ -100,15 +103,40 @@ final class YouTubeShortsSource: ShortSource {
     /// ambas: una página por canal y ronda (concurrencia acotada),
     /// mezcla ordenada por fecha de publicación, cursores por
     /// canal y un cursor propio opaco para el modelo.
-    private var followingChannels: [SubscriptionChannel]?
+    ///
+    /// **La lista de canales (v0.1.5):** ya no sale por defecto
+    /// de las suscripciones de sousvide, sino de la lista PROPIA
+    /// de la casa — el cruce cuentas de Instagram → canales de
+    /// YouTube, puntuado y servido como JSON estático por el
+    /// servidor (`shortsdata.myhosts.work`, ver
+    /// `ChannelListClient`). Esa lista manda porque refleja a
+    /// quién sigue Enrique de verdad en su consumo de cortos,
+    /// no solo a qué canales está suscrito en YouTube.
+    /// `ChannelListClient` la resuelve red → caché persistente;
+    /// si no hay ni red útil ni caché, la resolución devuelve
+    /// nil y aquí se cae al RESPALDO de siempre: los ids de
+    /// `client.subscriptions()`, propagando su error si eso
+    /// también falla. Ojo al reparto: sousvide sigue siendo la
+    /// cuenta de reproducción, «me gusta», guardar y
+    /// comentarios — la lista propia solo decide QUÉ canales se
+    /// agregan; no se escribe nada en sousvide con ella.
+    private var followingChannelIDs: [String]?
     private var channelCursors: [String: String] = [:]
     private var channelsDone: Set<String> = []
     private var followingBuffer: [ShortItem] = []
     private var followingSeen: Set<String> = []
 
     func followingPage(cursor: String?) async throws -> ShortPage {
-        if cursor == nil || followingChannels == nil {
-            followingChannels = try await client.subscriptions()
+        if cursor == nil || followingChannelIDs == nil {
+            // Carga fresca: la lista propia primero (red o su
+            // caché); solo si no resuelve nada, el respaldo de
+            // las suscripciones de sousvide, con su error
+            // propagado tal cual si también falla.
+            if let ids = await channelList.resolveChannelIDs() {
+                followingChannelIDs = ids
+            } else {
+                followingChannelIDs = try await client.subscriptions().map(\.id)
+            }
             channelCursors = [:]
             channelsDone = []
             followingBuffer = []
@@ -118,7 +146,7 @@ final class YouTubeShortsSource: ShortSource {
         // canales: cada ronda pide la siguiente página de shorts
         // de hasta 6 canales que aún tengan.
         while followingBuffer.count < 12 {
-            let pending = (followingChannels ?? []).filter { !channelsDone.contains($0.id) }
+            let pending = (followingChannelIDs ?? []).filter { !channelsDone.contains($0) }
             if pending.isEmpty { break }
             let batch = Array(pending.prefix(6))
             let client = self.client
@@ -126,12 +154,12 @@ final class YouTubeShortsSource: ShortSource {
             let results = await withTaskGroup(
                 of: (String, SearchResponse?).self
             ) { group -> [(String, SearchResponse?)] in
-                for channel in batch {
+                for channelID in batch {
                     group.addTask {
                         let response = try? await client.channelTab(
-                            id: channel.id, tab: "shorts", cursor: cursors[channel.id]
+                            id: channelID, tab: "shorts", cursor: cursors[channelID]
                         )
-                        return (channel.id, response)
+                        return (channelID, response)
                     }
                 }
                 var collected: [(String, SearchResponse?)] = []
@@ -169,7 +197,7 @@ final class YouTubeShortsSource: ShortSource {
         let pageItems = Array(followingBuffer.prefix(24))
         followingBuffer.removeFirst(pageItems.count)
         let hasMore = !followingBuffer.isEmpty
-            || (followingChannels ?? []).contains { !channelsDone.contains($0.id) }
+            || (followingChannelIDs ?? []).contains { !channelsDone.contains($0) }
         return ShortPage(
             items: await markSaved(pageItems),
             nextCursor: hasMore ? "agg" : nil
