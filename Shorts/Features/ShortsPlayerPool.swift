@@ -9,13 +9,26 @@ import Foundation
 /// manifiesto maestro del propio video, se saca el idioma de la
 /// pista marcada `acont=original` y se selecciona por etiqueta de
 /// idioma; sin manifiesto, manda la escalera de nombres.
+///
+/// Desde v0.1.1 la resolución es POR INTENTOS, como la escalera de
+/// sousvide: cuando una URL falla al reproducir (estado `.failed`
+/// o `FailedToPlayToEndTime`) el pool baja un peldaño pidiendo a
+/// la fuente el intento siguiente en vez de condenar el ítem para
+/// toda la sesión; solo tras agotar los intentos el ítem queda
+/// marcado como fallido (y el botón Reintentar reinicia la
+/// escalera desde el peldaño 0).
 @MainActor
 final class ShortsPlayerPool: ObservableObject {
     @Published private(set) var currentProgress: Double = 0
+    @Published private(set) var currentTime: Double = 0
+    @Published private(set) var currentDuration: Double = 0
     @Published private(set) var currentIsPlaying = false
     /// Fotograma listo por ítem: la celda enseña la miniatura hasta
     /// que el reproductor del ítem actual puede sonar.
     @Published private(set) var readyIDs: Set<String> = []
+    /// Toque sostenido a 2× en curso (ítem 9): la celda enseña la
+    /// pastilla «2×» mientras dure.
+    @Published private(set) var holdSpeedActive = false
 
     @Published var isMuted = false {
         didSet { for player in players.values { player.isMuted = isMuted } }
@@ -37,9 +50,22 @@ final class ShortsPlayerPool: ObservableObject {
     private var playerItems: [String: AVPlayerItem] = [:]
     private var resolving: Set<String> = []
     private var failedIDs: Set<String> = []
+    /// Peldaño actual de la escalera por ítem y el contexto para
+    /// poder re-pedir a la fuente sin que la vista intervenga.
+    private var attempts: [String: Int] = [:]
+    private var resolveContext: [String: (item: ShortItem, source: ShortSource)] = [:]
+    /// Instalaciones que ya bajaron un peldaño por
+    /// `FailedToPlayToEndTime` (el aviso puede repetirse).
+    private var descendedInstalls: Set<ObjectIdentifier> = []
+    /// Tras un toque sostenido a 2×, el toque simple que llega con
+    /// la misma soltada se traga (sería la pausa que nadie pidió).
+    private var suppressTapUntil: Date?
     private var manifestAudio: [String: ManifestAudio] = [:]
     private var observations: [String: [NSKeyValueObservation]] = [:]
     private var timeObservers: [String: Any] = [:]
+    private var notificationObservers: [String: [NSObjectProtocol]] = [:]
+
+    private static let maxAttempts = 4
 
     private struct ManifestAudio {
         let originalLanguage: String?
@@ -60,9 +86,12 @@ final class ShortsPlayerPool: ObservableObject {
             if watched > 0 {
                 onViewingEnded?(previous, watched)
             }
+            clearHoldSpeed()
         }
         currentID = item.id
         currentProgress = 0
+        currentTime = 0
+        currentDuration = 0
 
         let window: Set<String>
         if let index = items.firstIndex(where: { $0.id == item.id }) {
@@ -89,12 +118,14 @@ final class ShortsPlayerPool: ObservableObject {
         if player.timeControlStatus == .paused {
             player.play()
         } else {
+            clearHoldSpeed()
             player.pause()
         }
     }
 
     func pauseCurrent() {
         guard let currentID else { return }
+        clearHoldSpeed()
         players[currentID]?.pause()
     }
 
@@ -104,34 +135,58 @@ final class ShortsPlayerPool: ObservableObject {
     }
 
     func pauseAll() {
+        clearHoldSpeed()
         for player in players.values { player.pause() }
+    }
+
+    /// Al pasar la app a segundo plano: el visionado del ítem
+    /// actual se reporta AHORA (en v0.1.0 esa señal solo salía al
+    /// cambiar de ítem, y el último short de cada sesión — y su
+    /// entrada en el `seen` del servidor — se perdía siempre).
+    func flushViewing() {
+        guard let currentID else { return }
+        let watched = watchedSeconds[currentID] ?? 0
+        watchedSeconds[currentID] = 0
+        if watched > 0 {
+            onViewingEnded?(currentID, watched)
+        }
     }
 
     private func evict(outside window: Set<String>) {
         for id in Array(players.keys) where !window.contains(id) {
-            players[id]?.pause()
-            if let observer = timeObservers[id] {
-                players[id]?.removeTimeObserver(observer)
-            }
-            timeObservers[id] = nil
-            observations[id]?.forEach { $0.invalidate() }
-            observations[id] = nil
-            players[id] = nil
-            playerItems[id] = nil
-            readyIDs.remove(id)
-            manifestAudio[id] = nil
+            teardown(id: id)
+            attempts[id] = nil
+            resolveContext[id] = nil
         }
     }
 
-    // MARK: - Resolución e instalación
+    private func teardown(id: String) {
+        players[id]?.pause()
+        if let observer = timeObservers[id] {
+            players[id]?.removeTimeObserver(observer)
+        }
+        timeObservers[id] = nil
+        observations[id]?.forEach { $0.invalidate() }
+        observations[id] = nil
+        notificationObservers[id]?.forEach { NotificationCenter.default.removeObserver($0) }
+        notificationObservers[id] = nil
+        players[id] = nil
+        playerItems[id] = nil
+        readyIDs.remove(id)
+        manifestAudio[id] = nil
+    }
+
+    // MARK: - Resolución e instalación (escalera por intentos)
 
     private func ensureResolved(_ item: ShortItem, source: ShortSource) {
         guard players[item.id] == nil, !resolving.contains(item.id), !failedIDs.contains(item.id) else { return }
+        resolveContext[item.id] = (item, source)
         resolving.insert(item.id)
+        let attempt = attempts[item.id] ?? 0
         Task { [weak self] in
             guard let self else { return }
             do {
-                let resolved = try await source.resolvePlayback(item)
+                let resolved = try await source.resolvePlayback(item, attempt: attempt)
                 self.resolving.remove(item.id)
                 if let detail = resolved.detail {
                     self.onDetail?(item.id, detail)
@@ -139,15 +194,35 @@ final class ShortsPlayerPool: ObservableObject {
                 self.install(id: item.id, url: resolved.url)
             } catch {
                 self.resolving.remove(item.id)
-                self.failedIDs.insert(item.id)
+                if error.isCancellation { return }
+                self.descendOrFail(id: item.id)
             }
         }
     }
 
-    /// Reintento manual de un ítem cuya resolución falló (la celda
-    /// enseña el botón cuando el actual es el fallido).
+    /// Un peldaño falló (resolviendo o ya sonando): baja al
+    /// siguiente si la escalera tiene más; si no, el ítem queda
+    /// fallido y la celda ofrece el reintento manual.
+    private func descendOrFail(id: String) {
+        guard let context = resolveContext[id] else {
+            failedIDs.insert(id)
+            return
+        }
+        let attempt = attempts[id] ?? 0
+        guard attempt < Self.maxAttempts else {
+            failedIDs.insert(id)
+            return
+        }
+        attempts[id] = attempt + 1
+        ensureResolved(context.item, source: context.source)
+    }
+
+    /// Reintento manual de un ítem fallido: la escalera entera
+    /// vuelve a empezar desde el peldaño 0.
     func retry(_ item: ShortItem, source: ShortSource) {
         failedIDs.remove(item.id)
+        attempts[item.id] = 0
+        resolveContext[item.id] = (item, source)
         ensureResolved(item, source: source)
         if currentID == item.id, let player = players[item.id] {
             player.play()
@@ -156,6 +231,17 @@ final class ShortsPlayerPool: ObservableObject {
 
     private func install(id: String, url: URL) {
         let playerItem = AVPlayerItem(url: url)
+        // Ítem 10/15: sin tope salvo en «compatible», que capa a
+        // 1080 en el lado corto (los shorts son verticales:
+        // 1080×1920), como manda la preferencia portada de
+        // sousvide v0.2.1. En «auto» y «mejor calidad»,
+        // `.zero` = sin límite: la variante más alta manda.
+        switch PlaybackPreferences.formatPreference {
+        case "compatible":
+            playerItem.preferredMaximumResolution = CGSize(width: 1080, height: 1920)
+        default:
+            playerItem.preferredMaximumResolution = .zero
+        }
         let player = AVPlayer(playerItem: playerItem)
         player.isMuted = isMuted
         player.actionAtItemEnd = .pause
@@ -172,12 +258,11 @@ final class ShortsPlayerPool: ObservableObject {
                         self.players[id]?.play()
                     }
                 } else if item.status == .failed {
-                    // Se suelta el reproductor: si no, el reintento
-                    // encontraría el ítem instalado y no haría nada.
-                    self.failedIDs.insert(id)
-                    self.readyIDs.remove(id)
-                    self.players[id] = nil
-                    self.playerItems[id] = nil
+                    // Se suelta el reproductor y se baja un
+                    // peldaño: si no, el fallo quedaría pegado al
+                    // ítem toda la sesión.
+                    self.teardown(id: id)
+                    self.descendOrFail(id: id)
                 }
             }
         }
@@ -201,12 +286,15 @@ final class ShortsPlayerPool: ObservableObject {
                 guard let duration = self.playerItems[id]?.duration.seconds,
                       duration.isFinite, duration > 0
                 else { return }
+                self.currentTime = time.seconds
+                self.currentDuration = duration
                 self.currentProgress = min(max(time.seconds / duration, 0), 1)
             }
         }
         timeObservers[id] = timeObserver
 
-        NotificationCenter.default.addObserver(
+        var tokens: [NSObjectProtocol] = []
+        tokens.append(NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime,
             object: playerItem,
             queue: .main
@@ -218,9 +306,97 @@ final class ShortsPlayerPool: ObservableObject {
                     player.play()
                 }
             }
-        }
+        })
+        tokens.append(NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime,
+            object: playerItem,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                // El mismo ítem puede avisar dos veces del mismo
+                // fallo: un solo descenso por instalación.
+                let key = ObjectIdentifier(playerItem)
+                guard !self.descendedInstalls.contains(key) else { return }
+                self.descendedInstalls.insert(key)
+                if self.descendedInstalls.count > 64 {
+                    self.descendedInstalls.removeAll()
+                    self.descendedInstalls.insert(key)
+                }
+                self.teardown(id: id)
+                self.descendOrFail(id: id)
+            }
+        })
+        notificationObservers[id] = tokens
 
         fetchManifestAudio(url: url, id: id)
+    }
+
+    // MARK: - Seek, fotogramas y 2× (ítems 7, 8 y 9)
+
+    /// Salto a una fracción de la duración (la barra arrastrable).
+    func seek(toFraction fraction: Double) {
+        guard let currentID, let player = players[currentID],
+              let duration = playerItems[currentID]?.duration.seconds,
+              duration.isFinite, duration > 0
+        else { return }
+        let target = CMTime(seconds: min(max(fraction, 0), 1) * duration, preferredTimescale: 600)
+        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    /// Salto relativo (doble toque en los tercios: ∓10 s).
+    func seek(bySeconds delta: Double) {
+        guard let currentID, let player = players[currentID] else { return }
+        let now = player.currentTime().seconds
+        guard now.isFinite else { return }
+        let duration = playerItems[currentID]?.duration.seconds ?? 0
+        let upper = duration.isFinite && duration > 0 ? duration - 0.1 : .greatestFiniteMagnitude
+        let target = CMTime(seconds: min(max(now + delta, 0), upper), preferredTimescale: 600)
+        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    /// Un fotograma adelante/atrás sobre el ítem actual, solo en
+    /// pausa. Si el ítem no puede (HLS aún sin búfer), `step` no
+    /// hace nada visible — y así se queda: sin errores.
+    func stepFrame(by count: Int) {
+        guard let currentID, let player = players[currentID],
+              player.timeControlStatus == .paused,
+              let item = playerItems[currentID]
+        else { return }
+        item.step(byCount: count)
+    }
+
+    /// Toque sostenido = 2× mientras dura. Solo si el ítem está
+    /// sonando (en pausa no hay nada que acelerar, y el toque debe
+    /// seguir siendo toque). Al soltar — o al pausar, cambiar de
+    /// ítem o irse la vista — la velocidad vuelve a 1× siempre.
+    func setHoldSpeed(_ active: Bool) {
+        guard let currentID, let player = players[currentID] else { return }
+        if active {
+            guard player.timeControlStatus != .paused else { return }
+            holdSpeedActive = true
+            player.rate = 2.0
+        } else {
+            clearHoldSpeed()
+            if player.timeControlStatus != .paused {
+                player.rate = 1.0
+            }
+            // La soltada del sostenido no debe leerse como el
+            // toque simple que pausa: se traga el siguiente toque.
+            suppressTapUntil = Date().addingTimeInterval(0.3)
+        }
+    }
+
+    private func clearHoldSpeed() {
+        holdSpeedActive = false
+    }
+
+    /// ¿El toque simple que llega ahora es la soltada de un
+    /// sostenido 2×? Se consume una sola vez.
+    func consumeTapSuppression() -> Bool {
+        guard let until = suppressTapUntil else { return false }
+        suppressTapUntil = nil
+        return Date() < until
     }
 
     // MARK: - Audio original (portado de sousvide 0.2.1)
