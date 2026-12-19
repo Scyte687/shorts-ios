@@ -88,10 +88,10 @@ struct ShortsPagerView: View {
             pool.onViewingEnded = { id, watched in
                 model.reportViewing(id: id, watchedSeconds: watched)
             }
-            // Frente D: el reclamo del cromo va con token (el
-            // del modelo, único por pager): aparecer reclama,
-            // desaparecer suelta SOLO el suyo.
-            chrome.claimPager(ObjectIdentifier(model))
+            // P2 (v0.1.4): el cromo ya no se «reclama» — su
+            // temporizador vive en el controlador y el contexto
+            // lo declara la raíz. Aquí solo se reafirma el
+            // estado de reproducción al aparecer.
             chrome.setPlaying(pool.currentIsPlaying)
             // Al volver a la pestaña, el ítem en curso se reafirma
             // (otro pager pudo haber tomado el pool entretanto).
@@ -100,9 +100,6 @@ struct ShortsPagerView: View {
                 pool.setCurrent(item: item, in: model.items, source: model.source)
                 model.ensureCommentCount(item)
             }
-        }
-        .onDisappear {
-            chrome.releasePager(ObjectIdentifier(model))
         }
         .onChange(of: scenePhase) { _, phase in
             // El visionado en curso se reporta al irse a segundo

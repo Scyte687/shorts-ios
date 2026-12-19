@@ -56,11 +56,11 @@ struct SavedShortsView: View {
         .task {
             await model.loadInitial()
         }
-        // Frente D (v0.1.3): con un guardado abierto, la vista ES
-        // un pager — se declara pestaña de pager mientras dure
+        // P2 (v0.1.4): con un guardado abierto, la vista ES un
+        // pager — esta vista es la ÚNICA que declara esa bandera
         // para que el cromo pueda fundirse viendo el video.
         .onChange(of: openID) { _, id in
-            chrome.setPagerTabActive(id != nil)
+            chrome.setSavedPagerOpen(id != nil)
         }
     }
 

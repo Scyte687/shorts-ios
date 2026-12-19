@@ -80,9 +80,9 @@ struct RootView: View {
             .animation(.easeInOut(duration: 0.25), value: chrome.visible)
             .onChange(of: selectedTab) { _, tab in
                 // Fuera de los pagers no hay nada que esconder:
-                // cromo fijo. Dentro, cada pager reclama el suyo
-                // con su token (frente D de v0.1.3).
-                chrome.setPagerTabActive(tab == 0 || tab == 1)
+                // cromo fijo. La raíz es la ÚNICA que declara el
+                // contexto de pestaña (P2 de v0.1.4).
+                chrome.setPagerContext(tab == 0 || tab == 1)
             }
 
             sourcePicker
