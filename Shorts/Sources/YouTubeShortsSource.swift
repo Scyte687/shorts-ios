@@ -306,6 +306,7 @@ final class YouTubeShortsSource: ShortSource {
             state.detail = ShortDetail(
                 likeCount: counts.likes,
                 dislikeCount: counts.dislikes,
+                commentCount: counts.comments,
                 liked: document.viewer.map { $0.rating == 1 },
                 following: document.viewer?.subscribed,
                 channelAvatarURL: document.channel?.avatarUrl.flatMap(URL.init(string:)),
@@ -313,7 +314,7 @@ final class YouTubeShortsSource: ShortSource {
             )
         } else if let viewer = document.viewer {
             state.detail = ShortDetail(
-                likeCount: nil, dislikeCount: nil,
+                likeCount: nil, dislikeCount: nil, commentCount: nil,
                 liked: viewer.rating == 1, following: viewer.subscribed,
                 channelAvatarURL: document.channel?.avatarUrl.flatMap(URL.init(string:)),
                 channelHandle: document.channel?.handle
@@ -486,8 +487,28 @@ final class YouTubeShortsSource: ShortSource {
         return following
     }
 
+    /// El conteo de comentarios para el riel (frente E): el feed
+    /// de TubeHaus no lo trae y el documento de watch solo a
+    /// veces, así que se pide la primera página del endpoint de
+    /// comentarios — que SÍ devuelve `commentCount` — solo del
+    /// ítem que se hace actual, y se cachea por ítem en la
+    /// fuente. Nada de pedir conteos de toda la lista.
+    private var commentCounts: [String: Int] = [:]
+
+    func commentCount(for item: ShortItem) async -> Int? {
+        if let cached = commentCounts[item.id] { return cached }
+        guard let response = try? await client.comments(videoId: item.id, cursor: nil),
+              let count = response.commentCount
+        else { return nil }
+        commentCounts[item.id] = count
+        return count
+    }
+
     func comments(_ item: ShortItem, cursor: String?) async throws -> ShortCommentsPage {
         let response = try await client.comments(videoId: item.id, cursor: cursor)
+        if let count = response.commentCount {
+            commentCounts[item.id] = count
+        }
         return ShortCommentsPage(
             comments: response.comments.map {
                 ShortComment(

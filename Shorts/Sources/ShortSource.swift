@@ -45,6 +45,10 @@ struct ShortItem: Identifiable, Equatable {
 struct ShortDetail: Equatable {
     var likeCount: Int?
     var dislikeCount: Int?
+    /// Conteo de comentarios si la resolución lo aprende (frente
+    /// E de v0.1.3): el riel de YouTube salía sin número y había
+    /// que abrir los comentarios para saberlo.
+    var commentCount: Int?
     var liked: Bool?
     var following: Bool?
     /// El documento completo trae el avatar y el @ del canal, que
@@ -152,6 +156,11 @@ protocol ShortSource: AnyObject {
     /// estado confirmado por la fuente.
     func setFollowing(_ item: ShortItem, following: Bool) async throws -> Bool
     func comments(_ item: ShortItem, cursor: String?) async throws -> ShortCommentsPage
+    /// El conteo de comentarios de un ítem SIN abrir la hoja:
+    /// para pintar el número en el riel. Se pide solo del ítem
+    /// que se hace actual, una vez por ítem (la fuente cachea).
+    /// nil = la fuente ya lo trae en el feed o no puede saberlo.
+    func commentCount(for item: ShortItem) async -> Int?
     /// Solo se llama si `canPostComments` es true.
     func postComment(_ item: ShortItem, text: String) async throws -> ShortComment
     /// Guarda (o quita) el ítem en la lista de guardados REAL de
@@ -170,6 +179,8 @@ protocol ShortSource: AnyObject {
 
 extension ShortSource {
     func reportViewing(_ item: ShortItem, watchedSeconds: Double) async {}
+
+    func commentCount(for item: ShortItem) async -> Int? { nil }
 
     func setSaved(_ item: ShortItem, saved: Bool) async throws {
         throw ShortSourceError.unsupported

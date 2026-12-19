@@ -191,6 +191,7 @@ final class ShortsFeedModel: ObservableObject {
     func applyDetail(id: String, detail: ShortDetail) {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
         if let likes = detail.likeCount { items[index].likeCount = likes }
+        if let comments = detail.commentCount { items[index].commentCount = comments }
         if let liked = detail.liked { items[index].liked = liked }
         if let following = detail.following { items[index].following = following }
         if items[index].channelAvatarURL == nil, let avatar = detail.channelAvatarURL {
@@ -198,6 +199,25 @@ final class ShortsFeedModel: ObservableObject {
         }
         if items[index].channelHandle == nil, let handle = detail.channelHandle {
             items[index].channelHandle = handle
+        }
+    }
+
+    /// El conteo de comentarios del ítem que se hace actual
+    /// (frente E): si el feed no lo trajo y la resolución tampoco
+    /// lo aprendió, se pide UNA vez por ítem a la fuente (que lo
+    /// cachea). Instagram lo trae en el feed y ni entra aquí.
+    private var commentCountRequested: Set<String> = []
+
+    func ensureCommentCount(_ item: ShortItem) {
+        guard item.commentCount == nil,
+              !commentCountRequested.contains(item.id)
+        else { return }
+        commentCountRequested.insert(item.id)
+        Task {
+            if let count = await source.commentCount(for: item),
+               let index = items.firstIndex(where: { $0.id == item.id }) {
+                items[index].commentCount = count
+            }
         }
     }
 

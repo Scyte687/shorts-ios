@@ -413,6 +413,11 @@ struct WatchCounts: Decodable {
     let views: Int?
     let likes: Int?
     let dislikes: Int?
+    /// El conteo de comentarios, SI el documento de watch lo
+    /// trae (v0.1.3, frente E): el modelo lo decodifica por si
+    /// acaso; si viene nil, la fuente pide el conteo al endpoint
+    /// de comentarios solo para el ítem actual.
+    let comments: Int?
     let liveViewers: Int?
     let liveTitle: String?
 }

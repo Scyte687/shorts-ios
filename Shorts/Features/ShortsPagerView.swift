@@ -98,6 +98,7 @@ struct ShortsPagerView: View {
             if let currentID,
                let item = model.items.first(where: { $0.id == currentID }) {
                 pool.setCurrent(item: item, in: model.items, source: model.source)
+                model.ensureCommentCount(item)
             }
         }
         .onDisappear {
@@ -126,6 +127,7 @@ struct ShortsPagerView: View {
             else { return }
             pool.setCurrent(item: item, in: model.items, source: model.source)
             model.markSeenIfNeeded(item)
+            model.ensureCommentCount(item)
             chrome.poke()
             Task { await model.loadMoreIfNeeded(current: item) }
         }
