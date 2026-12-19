@@ -75,6 +75,7 @@ struct BridgeStatus: Decodable {
         let commentsPost: Bool
         let follow: Bool
         let seen: Bool
+        let save: Bool?
     }
     let state: String
     let detail: String?
@@ -138,6 +139,10 @@ struct BridgeFollowResponse: Decodable {
     let following: Bool
 }
 
+struct BridgeSaveResponse: Decodable {
+    let saved: Bool
+}
+
 private struct BridgeErrorBody: Decodable {
     let error: String
     let message: String?
@@ -150,7 +155,10 @@ actor BridgeClient {
 
     init() {
         let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 30
+        // El puente camina páginas de Meta dentro de una sola
+        // llamada (con su presupuesto de 40 s): 30 s de timeout
+        // cortaba feeds válidos en frío.
+        config.timeoutIntervalForRequest = 120
         self.urlSession = URLSession(configuration: config)
     }
 
@@ -198,6 +206,21 @@ actor BridgeClient {
             method: "POST", path: "/follow", body: Body(userId: userId, follow: follow)
         )
         return response.following
+    }
+
+    @discardableResult
+    func setSaved(id: String, saved: Bool) async throws -> Bool {
+        struct Body: Encodable { let id: String; let saved: Bool }
+        let response: BridgeSaveResponse = try await request(
+            method: "POST", path: "/save", body: Body(id: id, saved: saved)
+        )
+        return response.saved
+    }
+
+    func saved(cursor: String?) async throws -> BridgeFeedResponse {
+        var query: [URLQueryItem] = []
+        if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
+        return try await request(method: "GET", path: "/saved", query: query)
     }
 
     func markSeen(ids: [String]) async {

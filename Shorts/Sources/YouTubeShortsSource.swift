@@ -11,11 +11,13 @@ import Foundation
 ///   suyo saldría de filtrar el feed mixto de inicio. Si TubeHaus
 ///   no está vinculado o falla, el feed cae a ese filtro de
 ///   sousvide y la app sigue funcionando.
-/// - **Ver, comentar, «me gusta» y suscribirse es de sousvide**
-///   (CT 224): su documento de watch trae el HLS adaptable completo
-///   (TubeHaus solo ofrece a un AVPlayer el MP4 progresivo de
-///   ≤720p; su ruta buena es DASH, que AVPlayer no reproduce), los
-///   comentarios, el rating persistido y las suscripciones.
+/// - **Ver, comentar, «me gusta», suscribirse y GUARDAR es de
+///   sousvide** (CT 224): su documento de watch trae el HLS
+///   adaptable completo (TubeHaus solo ofrece a un AVPlayer el MP4
+///   progresivo de ≤720p; su ruta buena es DASH, que AVPlayer no
+///   reproduce), los comentarios, el rating persistido, las
+///   suscripciones y la biblioteca de playlists — el guardado es
+///   su lista «Ver más tarde» (`kind == watch_later`).
 /// - La señal de visionado va a TubeHaus (`/yt/shorts/sig`) para
 ///   que su feed aprenda, igual que hace su reproductor web. Es un
 ///   sistema de recomendación local, no un «me gusta» de YouTube,
@@ -28,17 +30,31 @@ final class YouTubeShortsSource: ShortSource {
     private let client: APIClient
     private let tubehaus = TubeHausClient()
 
-    /// Ids ya enseñados en esta sesión (el `skip` de TubeHaus) y la
-    /// semilla: el último short terminado o con «me gusta», del que
-    /// TubeHaus saca su secuencia de siguientes.
+    /// Ids ya enseñados (el `skip` de TubeHaus) y la semilla (el
+    /// último short terminado o con «me gusta»). Su motor SOLO
+    /// excluye los que la app le pasa en `skip` o los que traen
+    /// señal `sig` registrada en su tabla `seen` (30 días) — y las
+    /// señales llegan cuando la app las manda. En v0.1.0 todo
+    /// vivía en memoria: al reabrir la app, el skip volvía a cero
+    /// y el motor repetía su cabeza. Ahora AMBOS persisten en
+    /// UserDefaults entre sesiones (últimos ~300 ids).
     private var shownIDs: [String] = []
     private var seedID: String?
 
+    private static let shownKey = "tubehausShownIDs.v1"
+    private static let seedKey = "tubehausSeedID.v1"
+
     init(client: APIClient) {
         self.client = client
+        self.shownIDs = UserDefaults.standard.stringArray(forKey: Self.shownKey) ?? []
+        self.seedID = UserDefaults.standard.string(forKey: Self.seedKey)
     }
 
     var tubehausClient: TubeHausClient { tubehaus }
+
+    private func persistShown() {
+        UserDefaults.standard.set(Array(shownIDs.suffix(300)), forKey: Self.shownKey)
+    }
 
     func availability() async -> SourceAvailability {
         // La puerta de entrada es la sesión de sousvide de la app.
@@ -57,7 +73,7 @@ final class YouTubeShortsSource: ShortSource {
         }
         let response = try await client.feed()
         let shorts = response.items.map(\.video).filter { $0.type == "short" }
-        return ShortPage(items: shorts.map(Self.makeItem), nextCursor: nil)
+        return ShortPage(items: await markSaved(shorts.map(Self.makeItem)), nextCursor: nil)
     }
 
     private func tubehausFeedPage() async throws -> ShortPage {
@@ -65,15 +81,98 @@ final class YouTubeShortsSource: ShortSource {
         let shorts = items.map(Self.makeTubeHausItem)
         shownIDs.append(contentsOf: shorts.map(\.id))
         if shownIDs.count > 400 { shownIDs.removeFirst(shownIDs.count - 400) }
+        persistShown()
         // Sin cursor: la paginación es «otra tanda con el skip
         // actualizado»; la marca no vacía mantiene pidiendo al modelo.
-        return ShortPage(items: shorts, nextCursor: shorts.isEmpty ? nil : "th")
+        return ShortPage(items: await markSaved(shorts), nextCursor: shorts.isEmpty ? nil : "th")
     }
 
+    // MARK: - Siguiendo (agregado por canal)
+
+    /// El «Siguiendo» NO puede salir del feed de suscripciones de
+    /// sousvide: su `subscriptionTabQuery("latest")` consulta
+    /// `types: ["video"]` SOLAMENTE (visto en el código del
+    /// servidor, CT 224), así que ese feed jamás trae un short y
+    /// el filtro de v0.1.0 lo dejaba vacío por construcción. Lo
+    /// que sí existe: la lista de canales (`GET /api/subscriptions`)
+    /// y la pestaña de shorts de cada canal
+    /// (`GET /api/channels/:id/shorts`). El «Siguiendo» agrega
+    /// ambas: una página por canal y ronda (concurrencia acotada),
+    /// mezcla ordenada por fecha de publicación, cursores por
+    /// canal y un cursor propio opaco para el modelo.
+    private var followingChannels: [SubscriptionChannel]?
+    private var channelCursors: [String: String] = [:]
+    private var channelsDone: Set<String> = []
+    private var followingBuffer: [ShortItem] = []
+    private var followingSeen: Set<String> = []
+
     func followingPage(cursor: String?) async throws -> ShortPage {
-        let response = try await client.subscriptionsFeed(cursor: cursor)
-        let shorts = response.items.filter { $0.type == "short" }
-        return ShortPage(items: shorts.map(Self.makeItem), nextCursor: response.nextCursor)
+        if cursor == nil || followingChannels == nil {
+            followingChannels = try await client.subscriptions()
+            channelCursors = [:]
+            channelsDone = []
+            followingBuffer = []
+            followingSeen = []
+        }
+        // Rellenar el búfer hasta tener una página o agotar los
+        // canales: cada ronda pide la siguiente página de shorts
+        // de hasta 6 canales que aún tengan.
+        while followingBuffer.count < 12 {
+            let pending = (followingChannels ?? []).filter { !channelsDone.contains($0.id) }
+            if pending.isEmpty { break }
+            let batch = Array(pending.prefix(6))
+            let client = self.client
+            let cursors = channelCursors
+            let results = await withTaskGroup(
+                of: (String, SearchResponse?).self
+            ) { group -> [(String, SearchResponse?)] in
+                for channel in batch {
+                    group.addTask {
+                        let response = try? await client.channelTab(
+                            id: channel.id, tab: "shorts", cursor: cursors[channel.id]
+                        )
+                        return (channel.id, response)
+                    }
+                }
+                var collected: [(String, SearchResponse?)] = []
+                for await result in group { collected.append(result) }
+                return collected
+            }
+            var progressed = false
+            for (channelID, response) in results {
+                guard let response else {
+                    // Un canal que falla (404, privado…) se da por
+                    // agotado y no bloquea al resto.
+                    channelsDone.insert(channelID)
+                    continue
+                }
+                progressed = true
+                if let next = response.nextCursor {
+                    channelCursors[channelID] = next
+                } else {
+                    channelsDone.insert(channelID)
+                }
+                for entry in response.items {
+                    guard entry.kind == "shorts" || entry.item.type == "short" else { continue }
+                    let item = Self.makeItem(entry.item.asCard)
+                    if followingSeen.insert(item.id).inserted {
+                        followingBuffer.append(item)
+                    }
+                }
+            }
+            if !progressed { break }
+        }
+        followingBuffer.sort {
+            ($0.publishedAt ?? .distantPast) > ($1.publishedAt ?? .distantPast)
+        }
+        let pageItems = Array(followingBuffer.prefix(24))
+        followingBuffer.removeFirst(pageItems.count)
+        let hasMore = !followingBuffer.isEmpty
+            || (followingChannels ?? []).contains { !channelsDone.contains($0.id) }
+        return ShortPage(
+            items: await markSaved(pageItems),
+            nextCursor: hasMore ? "agg" : nil
+        )
     }
 
     /// Búsqueda de shorts (la usa la pestaña Buscar; es de
@@ -93,73 +192,242 @@ final class YouTubeShortsSource: ShortSource {
             guard item.kind == "shorts" || item.item.type == "short" else { return nil }
             return item.item.asCard
         }
-        return ShortPage(items: cards.map(Self.makeItem), nextCursor: response.nextCursor)
+        return ShortPage(items: await markSaved(cards.map(Self.makeItem)), nextCursor: response.nextCursor)
     }
 
-    // MARK: - Reproducción (sousvide)
+    // MARK: - Reproducción (sousvide, escalera v0.2.1 por intentos)
 
-    func resolvePlayback(_ item: ShortItem) async throws -> ResolvedPlayback {
+    /// Estado de la escalera de un ítem: lo que el documento de
+    /// watch (y las re-resoluciones) fueron enseñando.
+    private struct LadderState {
         var detail: ShortDetail?
-        var progressiveFallback: URL?
-        let baseURL = await client.baseURL
+        var airplayURL: URL?
+        var manifestURL: URL?
+        var progressiveURL: URL?
+        var triedURLs: Set<String> = []
+        var loaded = false
+    }
+    private var ladders: [String: LadderState] = [:]
 
+    /// La escalera de sousvide v0.2.1, guiada por el FALLO y
+    /// ordenada por la preferencia de formato (ítem 15):
+    ///
+    /// 0. La primera fuente del documento: el HLS de AirPlay de la
+    ///    instancia (en «compatible», si no hay AirPlay, el
+    ///    progresivo H.264; el manifiesto directo queda relegado).
+    /// 1. El manifiesto HLS directo, si es distinto (en
+    ///    «compatible» NO: va al final).
+    /// 2. Re-resolución `protocol=hls`: URL recién firmada
+    ///    saltando la que falló (las de AirPlay caducan).
+    /// 3. Re-resolución `protocol=sabr`: el servidor mezcla un
+    ///    intento directo nuevo y puede traer el HLS que faltaba.
+    /// 4. El MP4 progresivo; en «compatible», tras él, el
+    ///    manifiesto relegado como último recurso.
+    ///
+    /// El pool llama con `attempt` creciente cada vez que una URL
+    /// falla AL REPRODUCIR (no solo al resolver): en v0.1.0 se
+    /// resolvía una sola URL por adelantado y un fallo transitorio
+    /// (firma caducada, red) condenaba el ítem toda la sesión.
+    func resolvePlayback(_ item: ShortItem, attempt: Int) async throws -> ResolvedPlayback {
+        let preference = PlaybackPreferences.formatPreference
+        var state = ladders[item.id] ?? LadderState()
+        if !state.loaded {
+            let document = try await client.watch(id: item.id)
+            absorb(document, into: &state, baseURL: await client.baseURL)
+            state.loaded = true
+            ladders[item.id] = state
+        }
+
+        func pick(_ url: URL?) -> ResolvedPlayback? {
+            guard let url, !state.triedURLs.contains(url.absoluteString) else { return nil }
+            state.triedURLs.insert(url.absoluteString)
+            ladders[item.id] = state
+            return ResolvedPlayback(url: url, detail: state.detail)
+        }
+
+        switch attempt {
+        case 0:
+            if let resolved = pick(state.airplayURL) { return resolved }
+            if preference != "compatible", let resolved = pick(state.manifestURL) { return resolved }
+            if let resolved = pick(state.progressiveURL) { return resolved }
+            return try await reresolve(item, protocol: "hls", preference: preference)
+        case 1:
+            if preference != "compatible", let resolved = pick(state.manifestURL) { return resolved }
+            return try await reresolve(item, protocol: "hls", preference: preference)
+        case 2:
+            return try await reresolve(item, protocol: "sabr", preference: preference)
+        case 3:
+            if let resolved = pick(state.progressiveURL) { return resolved }
+            if preference == "compatible", let resolved = pick(state.manifestURL) { return resolved }
+            throw ShortSourceError.message("Este short no trajo ninguna fuente reproducible.")
+        default:
+            if preference == "compatible", let resolved = pick(state.manifestURL) { return resolved }
+            if let resolved = pick(state.progressiveURL) { return resolved }
+            throw ShortSourceError.message("Este short no trajo ninguna fuente reproducible.")
+        }
+    }
+
+    /// Un peldaño de re-resolución: pide el documento parcial con
+    /// el protocolo dado y prueba lo que traiga de nuevo — primero
+    /// el AirPlay recién firmado, luego el manifiesto, luego el
+    /// progresivo refrescado — saltando toda URL ya probada.
+    private func reresolve(_ item: ShortItem, protocol proto: String, preference: String) async throws -> ResolvedPlayback {
+        var state = ladders[item.id] ?? LadderState()
+        guard let document = try? await client.watchPlayback(id: item.id, protocol: proto) else {
+            // Sin re-resolución posible: el progresivo conocido o nada.
+            if let url = state.progressiveURL, !state.triedURLs.contains(url.absoluteString) {
+                state.triedURLs.insert(url.absoluteString)
+                ladders[item.id] = state
+                return ResolvedPlayback(url: url, detail: state.detail)
+            }
+            throw ShortSourceError.message("Este short no trajo ninguna fuente reproducible.")
+        }
+        absorb(document, into: &state, baseURL: await client.baseURL)
+        state.loaded = true
+        ladders[item.id] = state
+        for candidate in [state.airplayURL, state.manifestURL, state.progressiveURL] {
+            if let url = candidate, !state.triedURLs.contains(url.absoluteString) {
+                state.triedURLs.insert(url.absoluteString)
+                ladders[item.id] = state
+                return ResolvedPlayback(url: url, detail: state.detail)
+            }
+        }
+        throw ShortSourceError.message("Este short no trajo ninguna fuente reproducible.")
+    }
+
+    /// Aprende de un documento de watch: el detalle del espectador
+    /// y las tres URLs de la escalera (absolutas contra la base).
+    private func absorb(_ document: WatchDocument, into state: inout LadderState, baseURL: URL) {
         func absolute(_ raw: String) -> URL? {
             URL(string: raw, relativeTo: baseURL)?.absoluteURL
         }
-        /// Revisa un documento: aprende el detalle y devuelve la
-        /// primera URL que AVPlayer puede sonar, si la trae.
-        func consider(_ doc: WatchDocument) -> URL? {
-            if let counts = doc.counts {
-                detail = ShortDetail(
-                    likeCount: counts.likes,
-                    dislikeCount: counts.dislikes,
-                    liked: doc.viewer.map { $0.rating == 1 },
-                    following: doc.viewer?.subscribed,
-                    channelAvatarURL: doc.channel?.avatarUrl.flatMap(URL.init(string:)),
-                    channelHandle: doc.channel?.handle
-                )
-            } else if let viewer = doc.viewer {
-                detail = ShortDetail(
-                    likeCount: nil, dislikeCount: nil,
-                    liked: viewer.rating == 1, following: viewer.subscribed,
-                    channelAvatarURL: doc.channel?.avatarUrl.flatMap(URL.init(string:)),
-                    channelHandle: doc.channel?.handle
-                )
-            }
-            if let progressive = doc.playback?.progressive?.url {
-                progressiveFallback = absolute(progressive)
-            }
-            if let airplay = doc.playback?.airplay?.url, let url = absolute(airplay) {
-                return url
-            }
-            if let manifest = doc.playback?.manifest,
-               manifest.kind == "url", manifest.format == "hls",
-               let raw = manifest.url, let url = absolute(raw) {
-                return url
-            }
-            return nil
+        if let counts = document.counts {
+            state.detail = ShortDetail(
+                likeCount: counts.likes,
+                dislikeCount: counts.dislikes,
+                liked: document.viewer.map { $0.rating == 1 },
+                following: document.viewer?.subscribed,
+                channelAvatarURL: document.channel?.avatarUrl.flatMap(URL.init(string:)),
+                channelHandle: document.channel?.handle
+            )
+        } else if let viewer = document.viewer {
+            state.detail = ShortDetail(
+                likeCount: nil, dislikeCount: nil,
+                liked: viewer.rating == 1, following: viewer.subscribed,
+                channelAvatarURL: document.channel?.avatarUrl.flatMap(URL.init(string:)),
+                channelHandle: document.channel?.handle
+            )
         }
+        if let airplay = document.playback?.airplay?.url {
+            state.airplayURL = absolute(airplay)
+        }
+        if let manifest = document.playback?.manifest,
+           manifest.kind == "url", manifest.format == "hls",
+           let raw = manifest.url {
+            state.manifestURL = absolute(raw)
+        }
+        if let progressive = document.playback?.progressive?.url {
+            state.progressiveURL = absolute(progressive)
+        }
+    }
 
+    // MARK: - Guardados («Ver más tarde» de sousvide)
+
+    /// El guardado de YouTube es REAL y vive en el servidor: la
+    /// biblioteca de playlists de sousvide trae una lista del
+    /// sistema con `kind == watch_later`. Guardar = añadir a esa
+    /// lista; la pestaña Guardados la lee paginada.
+    private var watchLaterID: String?
+    /// Ids guardados conocidos en la sesión, para pintar el
+    /// marcador en cualquier lista sin una llamada por ítem.
+    private var savedIDs: Set<String>?
+    private var savedIDsLoaded = false
+
+    private func watchLaterPlaylistID() async throws -> String {
+        if let watchLaterID { return watchLaterID }
+        let rows = try await client.playlists()
+        guard let row = rows.first(where: { $0.kind == "watch_later" }) else {
+            throw ShortSourceError.message("Tu cuenta de sousvide no tiene lista «Ver más tarde».")
+        }
+        watchLaterID = row.id
+        return row.id
+    }
+
+    private func ensureSavedIDs() async {
+        guard !savedIDsLoaded else { return }
+        savedIDsLoaded = true
+        guard let playlistID = try? await watchLaterPlaylistID(),
+              let document = try? await client.playlist(id: playlistID, cursor: nil)
+        else {
+            savedIDs = []
+            return
+        }
+        savedIDs = Set(document.videos.map(\.videoId))
+    }
+
+    private func markSaved(_ items: [ShortItem]) async -> [ShortItem] {
+        await ensureSavedIDs()
+        guard let savedIDs, !savedIDs.isEmpty else { return items }
+        return items.map { item in
+            var item = item
+            if savedIDs.contains(item.id) { item.isSaved = true }
+            return item
+        }
+    }
+
+    func setSaved(_ item: ShortItem, saved: Bool) async throws {
+        let playlistID = try await watchLaterPlaylistID()
+        if saved {
+            _ = try await client.addToPlaylist(playlistId: playlistID, videoId: item.id)
+            savedIDs?.insert(item.id)
+        } else {
+            await client.removeFromPlaylist(playlistId: playlistID, videoId: item.id)
+            savedIDs?.remove(item.id)
+        }
+    }
+
+    func savedPage(cursor: String?) async throws -> ShortPage {
+        let playlistID = try await watchLaterPlaylistID()
+        let document = try await client.playlist(id: playlistID, cursor: cursor)
+        let items = document.videos.compactMap { entry -> ShortItem? in
+            guard entry.unavailable != true else { return nil }
+            return ShortItem(
+                id: entry.videoId,
+                title: entry.title ?? "",
+                channelID: entry.channelId,
+                channelName: entry.channelTitle ?? "",
+                channelHandle: nil,
+                channelAvatarURL: nil,
+                thumbnailURL: entry.thumbnailUrl.flatMap(URL.init(string:)),
+                likeCount: nil,
+                commentCount: nil,
+                isSaved: true,
+                publishedAt: entry.publishedAt?.date,
+                duration: entry.duration,
+                directVideoURL: nil,
+                shareURL: URL(string: "https://www.youtube.com/shorts/\(entry.videoId)")
+            )
+        }
+        return ShortPage(items: items, nextCursor: document.nextCursor)
+    }
+
+    // MARK: - Descarga
+
+    /// El mejor (y único) progresivo que sousvide expone por video:
+    /// el `playback.progressive` del documento de watch (itag 18,
+    /// 360p, en los shorts muestreados). Si el documento no lo
+    /// trae, el short solo existe como HLS adaptable y NO se puede
+    /// guardar como archivo: se devuelve nil y la interfaz lo dice.
+    func progressiveDownloadURL(_ item: ShortItem) async throws -> URL? {
+        if let state = ladders[item.id], let url = state.progressiveURL {
+            return url
+        }
+        var state = ladders[item.id] ?? LadderState()
         let document = try await client.watch(id: item.id)
-        if let url = consider(document) {
-            return ResolvedPlayback(url: url, detail: detail)
-        }
-        // Peldaños de re-resolución, como en la hermana: primero
-        // sobre HLS y luego sobre SABR (cuyo documento el servidor
-        // mezcla con un intento directo nuevo y puede traer el
-        // airplay/HLS que faltaba).
-        if let doc = try? await client.watchPlayback(id: item.id, protocol: "hls"),
-           let url = consider(doc) {
-            return ResolvedPlayback(url: url, detail: detail)
-        }
-        if let doc = try? await client.watchPlayback(id: item.id, protocol: "sabr"),
-           let url = consider(doc) {
-            return ResolvedPlayback(url: url, detail: detail)
-        }
-        if let progressiveFallback {
-            return ResolvedPlayback(url: progressiveFallback, detail: detail)
-        }
-        throw ShortSourceError.message("Este short no trajo ninguna fuente reproducible.")
+        absorb(document, into: &state, baseURL: await client.baseURL)
+        state.loaded = true
+        ladders[item.id] = state
+        return state.progressiveURL
     }
 
     // MARK: - Señales y acciones
@@ -175,11 +443,13 @@ final class YouTubeShortsSource: ShortSource {
     /// Al dejar un short: la señal de visionado de TubeHaus (si
     /// está vinculado), con los segundos vistos y el «me gusta»
     /// final. Si lo terminó o le gustó, queda como semilla de la
-    /// siguiente tanda, como hace su reproductor web.
+    /// siguiente tanda, como hace su reproductor web. La semilla
+    /// PERSISTE: es la mitad del «al reabrir son los mismos».
     func reportViewing(_ item: ShortItem, watchedSeconds: Double) async {
         let length = item.duration ?? 0
         if item.liked || (length > 0 && watchedSeconds >= 0.8 * length) {
             seedID = item.id
+            UserDefaults.standard.set(item.id, forKey: Self.seedKey)
         }
         guard await tubehaus.hasToken else { return }
         await tubehaus.sendSignal(TubeHausClient.SignalBody(
@@ -254,6 +524,7 @@ final class YouTubeShortsSource: ShortSource {
             thumbnailURL: card.thumbnailUrl.flatMap(URL.init(string:)),
             likeCount: nil,
             commentCount: nil,
+            publishedAt: card.publishedAt?.date,
             duration: card.duration,
             directVideoURL: nil,
             shareURL: URL(string: "https://www.youtube.com/shorts/\(card.id)")
@@ -271,6 +542,7 @@ final class YouTubeShortsSource: ShortSource {
             thumbnailURL: URL(string: "https://i.ytimg.com/vi/\(item.id)/hqdefault.jpg"),
             likeCount: nil,
             commentCount: nil,
+            publishedAt: item.published.map { Date(timeIntervalSince1970: $0) },
             duration: item.len.map(Double.init),
             keywords: item.tags ?? [],
             directVideoURL: nil,

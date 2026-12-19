@@ -9,9 +9,15 @@ import Foundation
 /// 2026-12-18 por introspección del instagrapi 3.2.26 instalado en
 /// el CT, no de memoria):
 ///
-/// - Feed de reels: `Client.reels(amount, last_media_pk)`;
-///   «Siguiendo»: `Client.friends_reels(...)` (reels de cuentas
-///   seguidas). El puente los expone como /feed?scope=timeline|friends.
+/// - Feed de reels: el puente camina `clips/connected/` con su
+///   propia paginación (`max_id` en el cuerpo; la de instagrapi
+///   no avanza). «Siguiendo»: el feed de inicio (`feed/timeline/`)
+///   filtrado a clips — `friends_reels` de instagrapi es la
+///   pestaña «Amigos» (mutuos) y con 0 seguidores devuelve vacío
+///   por construcción (verificado en vivo, 2026-12-18).
+/// - Guardar de verdad en la cuenta: `media_save`/`media_unsave`
+///   y la lista con `feed/saved/` (el puente los expone como
+///   POST /save y GET /saved).
 /// - Me gusta persistente: `media_like` / `media_unlike`.
 /// - Comentarios: lectura con `media_comments_chunk` y PUBLICACIÓN
 ///   con `media_comment` — aquí sí existe, al contrario que en
@@ -69,16 +75,19 @@ final class InstagramShortsSource: ShortSource {
     private func page(scope: String, cursor: String?) async throws -> ShortPage {
         do {
             let response = try await bridge.feed(scope: scope, cursor: cursor)
-            return ShortPage(items: response.items.map(Self.makeItem), nextCursor: response.nextCursor)
+            return ShortPage(items: await markSaved(response.items.map(Self.makeItem)), nextCursor: response.nextCursor)
         } catch let error as BridgeError {
             throw ShortSourceError.message(error.userMessage)
         }
     }
 
-    func resolvePlayback(_ item: ShortItem) async throws -> ResolvedPlayback {
-        // El feed ya trae la URL del MP4 (CDN de Meta). Si caducó,
-        // el puente la refresca con media_info.
-        if let direct = item.directVideoURL {
+    /// Intento 0: la URL del feed tal cual (el MP4 del CDN). Si
+    /// falla AL reproducir, los intentos siguientes la refrescan
+    /// contra el puente (`media_info`): las URL del CDN de Meta
+    /// van firmadas y caducan, y en v0.1.0 ese era el final del
+    /// camino — el ítem quedaba condenado en la sesión.
+    func resolvePlayback(_ item: ShortItem, attempt: Int) async throws -> ResolvedPlayback {
+        if attempt == 0, let direct = item.directVideoURL {
             return ResolvedPlayback(url: direct, detail: nil)
         }
         do {
@@ -87,6 +96,54 @@ final class InstagramShortsSource: ShortSource {
                 throw ShortSourceError.message("Este reel no trajo URL de video.")
             }
             return ResolvedPlayback(url: url, detail: nil)
+        } catch let error as BridgeError {
+            throw ShortSourceError.message(error.userMessage)
+        }
+    }
+
+    // MARK: - Guardados (los de su cuenta, vía el puente)
+
+    /// Ids guardados conocidos en la sesión (la primera página de
+    /// /saved), para pintar el marcador sin una llamada por ítem.
+    /// El dict crudo de Meta no trae el estado de guardado por
+    /// ítem en el feed, así que se cruza contra la lista.
+    private var savedIDs: Set<String>?
+    private var savedIDsLoaded = false
+
+    private func ensureSavedIDs() async {
+        guard !savedIDsLoaded else { return }
+        savedIDsLoaded = true
+        savedIDs = Set(((try? await bridge.saved(cursor: nil))?.items.map(\.id)) ?? [])
+    }
+
+    private func markSaved(_ items: [ShortItem]) async -> [ShortItem] {
+        await ensureSavedIDs()
+        guard let savedIDs, !savedIDs.isEmpty else { return items }
+        return items.map { item in
+            var item = item
+            if savedIDs.contains(item.id) { item.isSaved = true }
+            return item
+        }
+    }
+
+    func setSaved(_ item: ShortItem, saved: Bool) async throws {
+        do {
+            _ = try await bridge.setSaved(id: item.id, saved: saved)
+            if saved { savedIDs?.insert(item.id) } else { savedIDs?.remove(item.id) }
+        } catch let error as BridgeError {
+            throw ShortSourceError.message(error.userMessage)
+        }
+    }
+
+    func savedPage(cursor: String?) async throws -> ShortPage {
+        do {
+            let response = try await bridge.saved(cursor: cursor)
+            let items = response.items.map { media -> ShortItem in
+                var item = Self.makeItem(media)
+                item.isSaved = true
+                return item
+            }
+            return ShortPage(items: items, nextCursor: response.nextCursor)
         } catch let error as BridgeError {
             throw ShortSourceError.message(error.userMessage)
         }

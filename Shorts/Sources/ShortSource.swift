@@ -16,6 +16,13 @@ struct ShortItem: Identifiable, Equatable {
     var likeCount: Int?
     var commentCount: Int?
     var liked: Bool = false
+    /// Guardado en la lista de la fuente (Instagram: sus guardados
+    /// de verdad vía el puente; YouTube: la lista «Ver más tarde»
+    /// de sousvide). Lo marcan las fuentes al construir la página.
+    var isSaved: Bool = false
+    /// Cuándo se publicó, si la fuente lo dice: ordena el
+    /// «Siguiendo» agregado de YouTube (mezcla de canales).
+    var publishedAt: Date?
     /// nil = la fuente no lo dice para este ítem (en Instagram el
     /// timeline no trae el estado de seguimiento por ítem).
     var following: Bool?
@@ -118,9 +125,14 @@ protocol ShortSource: AnyObject {
     func feedPage(cursor: String?) async throws -> ShortPage
     /// La página «Siguiendo» de la fuente.
     func followingPage(cursor: String?) async throws -> ShortPage
-    /// Resuelve la URL reproducible del ítem (con su escalera, si la
-    /// fuente la necesita) y el detalle que se aprende en el intento.
-    func resolvePlayback(_ item: ShortItem) async throws -> ResolvedPlayback
+    /// Resuelve la URL reproducible del ítem para el intento
+    /// `attempt` (0 = la primera opción de la escalera; cada
+    /// intento siguiente baja un peldaño, como en sousvide
+    /// v0.2.1: fuentes en cola, re-resolución HLS, re-resolución
+    /// SABR, progresivo…). El pool llama con attempt creciente
+    /// cuando una URL falla AL reproducir, no solo al resolver:
+    /// un fallo transitorio ya no condena el ítem en la sesión.
+    func resolvePlayback(_ item: ShortItem, attempt: Int) async throws -> ResolvedPlayback
     /// Marca el ítem como visto en la fuente (historial de YouTube /
     /// «seen» de Instagram). Silencioso: nunca bloquea ni avisa.
     func markSeen(_ item: ShortItem) async
@@ -138,8 +150,32 @@ protocol ShortSource: AnyObject {
     func comments(_ item: ShortItem, cursor: String?) async throws -> ShortCommentsPage
     /// Solo se llama si `canPostComments` es true.
     func postComment(_ item: ShortItem, text: String) async throws -> ShortComment
+    /// Guarda (o quita) el ítem en la lista de guardados REAL de
+    /// la fuente: Instagram lo guarda en la cuenta vía el puente
+    /// (`media_save`); YouTube lo añade a «Ver más tarde» de
+    /// sousvide (su biblioteca de playlists).
+    func setSaved(_ item: ShortItem, saved: Bool) async throws
+    /// La página de guardados de la fuente, ya como ítems.
+    func savedPage(cursor: String?) async throws -> ShortPage
+    /// La mejor URL de archivo progresivo descargable del ítem, o
+    /// nil si solo existe como HLS adaptable (que no se puede
+    /// guardar como archivo normal en Fotos). Instagram: el MP4
+    /// del feed. YouTube: el progresivo del documento de watch.
+    func progressiveDownloadURL(_ item: ShortItem) async throws -> URL?
 }
 
 extension ShortSource {
     func reportViewing(_ item: ShortItem, watchedSeconds: Double) async {}
+
+    func setSaved(_ item: ShortItem, saved: Bool) async throws {
+        throw ShortSourceError.unsupported
+    }
+
+    func savedPage(cursor: String?) async throws -> ShortPage {
+        throw ShortSourceError.unsupported
+    }
+
+    func progressiveDownloadURL(_ item: ShortItem) async throws -> URL? {
+        item.directVideoURL
+    }
 }
