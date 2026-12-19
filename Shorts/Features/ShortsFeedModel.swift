@@ -25,6 +25,19 @@ final class ShortsFeedModel: ObservableObject {
     @Published private(set) var isLoadingMore = false
     @Published private(set) var availability: SourceAvailability = .ready
     @Published var errorMessage: String?
+    /// Fallo de CARGA sin nada que enseñar (v0.1.3, frente C):
+    /// vive en el estado vacío, en línea, con su Recargar. Jamás
+    /// es una alerta modal.
+    @Published private(set) var loadErrorMessage: String?
+    /// Aviso transitorio no modal para fallos de ACCIONES
+    /// (like/guardar/seguir) ya revertidas: una banda que se va
+    /// sola, en vez de la alerta «Algo falló» de antes.
+    @Published var notice: Notice?
+
+    struct Notice: Identifiable, Equatable {
+        let id = UUID()
+        let text: String
+    }
     /// La lista quedó vacía porque la fuente fue FRENADA, no
     /// porque no haya contenido (P1-5 de v0.1.2): el estado vacío
     /// enseña otro mensaje y Recargar reintenta de verdad.
@@ -60,10 +73,12 @@ final class ShortsFeedModel: ObservableObject {
         guard availability.isReady else {
             items = []
             emptyIsThrottled = false
+            loadErrorMessage = nil
             return
         }
         isLoading = true
         errorMessage = nil
+        loadErrorMessage = nil
         cursor = nil
         exhausted = false
         emptyAppends = 0
@@ -77,7 +92,12 @@ final class ShortsFeedModel: ObservableObject {
             emptyIsThrottled = page.items.isEmpty && page.throttled
             if page.items.isEmpty && !page.throttled { exhausted = true }
         } catch {
-            errorMessage = Self.message(for: error)
+            // Frente C: un fallo de carga (timeout del puente
+            // incluido) va al estado vacío en línea si no hay
+            // nada que enseñar; con ítems en pantalla ni eso.
+            if items.isEmpty {
+                loadErrorMessage = Self.message(for: error)
+            }
         }
         isLoading = false
     }
@@ -96,7 +116,9 @@ final class ShortsFeedModel: ObservableObject {
             }
             errorMessage = nil
         } catch {
-            errorMessage = Self.message(for: error)
+            // Frente C: refrescar con ítems en pantalla es fondo;
+            // un fallo (lentitud del puente incluida) se traga en
+            // silencio. Sin modal, sin estado: la lista sigue.
         }
     }
 
@@ -133,7 +155,9 @@ final class ShortsFeedModel: ObservableObject {
             }
             if !fresh.isEmpty { emptyAppends = 0 }
         } catch {
-            errorMessage = Self.message(for: error)
+            // Frente C: paginar es fondo. Si el puente va lento,
+            // la página simplemente no llega y el siguiente
+            // asentamiento lo reintenta; nada de alertas.
         }
     }
 
@@ -202,7 +226,7 @@ final class ShortsFeedModel: ObservableObject {
         } catch {
             items[index].liked = previousLiked
             items[index].likeCount = previousCount
-            errorMessage = Self.message(for: error)
+            showNotice(for: error)
         }
     }
 
@@ -235,7 +259,7 @@ final class ShortsFeedModel: ObservableObject {
             } else if let current = items.firstIndex(where: { $0.id == item.id }) {
                 items[current].isSaved = !target
             }
-            errorMessage = Self.message(for: error)
+            showNotice(for: error)
         }
     }
 
@@ -251,8 +275,16 @@ final class ShortsFeedModel: ObservableObject {
                 items[i].following = confirmed
             }
         } catch {
-            errorMessage = Self.message(for: error)
+            showNotice(for: error)
         }
+    }
+
+    /// El aviso transitorio de una acción revertida (frente C):
+    /// la vista lo enseña como banda que se va sola. Las
+    /// cancelaciones ni eso.
+    private func showNotice(for error: Error) {
+        guard let text = Self.message(for: error) else { return }
+        notice = Notice(text: text)
     }
 
     // MARK: - Encaje

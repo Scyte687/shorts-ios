@@ -159,10 +159,14 @@ actor BridgeClient {
 
     init() {
         let config = URLSessionConfiguration.default
-        // El puente camina páginas de Meta dentro de una sola
-        // llamada (con su presupuesto de 40 s): 30 s de timeout
-        // cortaba feeds válidos en frío.
-        config.timeoutIntervalForRequest = 120
+        // v0.1.3 (frente C): el puente nuevo responde la primera
+        // página en segundos (modo rápido + caché SWR) y sus
+        // muros interiores cortan a los 50 s como muy tarde; un
+        // timeout de cliente de 120 s solo servía para colgar la
+        // interfaz y acabar en alerta modal. 30 s acompasan: lo
+        // que no volvió en 30 s se enseña en línea («Instagram
+        // está tardando…»), nunca como modal.
+        config.timeoutIntervalForRequest = 30
         self.urlSession = URLSession(configuration: config)
     }
 

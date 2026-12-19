@@ -135,14 +135,34 @@ struct ShortsPagerView: View {
                 .presentationDragIndicator(.visible)
                 .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         }
-        .alert("Algo falló", isPresented: Binding(
-            get: { model.errorMessage != nil },
-            set: { if !$0 { model.errorMessage = nil } }
-        )) {
-            Button("Aceptar", role: .cancel) { model.errorMessage = nil }
-        } message: {
-            Text(model.errorMessage ?? "")
+        // Frente C (v0.1.3): SIN alerta modal. Antes, cualquier
+        // errorMessage del modelo — un timeout del puente al
+        // paginar, p. ej. — salía como «Algo falló» modal encima
+        // del video. Ahora: los fallos de carga viven en el
+        // estado vacío en línea y los de acciones en la banda
+        // transitoria de abajo.
+        .overlay(alignment: .bottom) {
+            if let notice = model.notice {
+                Text(notice.text)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(.black.opacity(0.78), in: Capsule())
+                    .padding(.bottom, 118)
+                    .padding(.horizontal, 24)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                    .task(id: notice.id) {
+                        try? await Task.sleep(nanoseconds: 3_500_000_000)
+                        if model.notice?.id == notice.id {
+                            model.notice = nil
+                        }
+                    }
+            }
         }
+        .animation(.easeInOut(duration: 0.25), value: model.notice)
     }
 
     @ViewBuilder
@@ -163,6 +183,20 @@ struct ShortsPagerView: View {
         } else if model.items.isEmpty {
             if model.isLoading {
                 ProgressView().tint(.white)
+            } else if let loadError = model.loadErrorMessage {
+                // Frente C: el fallo de carga (un timeout del
+                // puente, p. ej.) se dice AQUÍ, en línea, con su
+                // Recargar — nunca como alerta modal.
+                VStack(spacing: 12) {
+                    Image(systemName: "wifi.exclamationmark")
+                        .font(.system(size: 32))
+                    Text(loadError)
+                        .multilineTextAlignment(.center)
+                    Button("Recargar") { Task { await model.reload() } }
+                        .buttonStyle(.bordered)
+                }
+                .foregroundStyle(.white)
+                .padding(32)
             } else if model.emptyIsThrottled {
                 // P1-5: vacío por FRENO de Meta, no «sin
                 // contenido»: se dice tal cual y Recargar
