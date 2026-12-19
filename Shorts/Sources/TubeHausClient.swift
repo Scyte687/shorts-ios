@@ -234,7 +234,8 @@ actor TubeHausClient {
             throw error
         } catch {
             if error.isCancellation { throw CancellationError() }
-            throw ShortSourceError.message("No se pudo conectar con TubeHaus. \(error.localizedDescription)")
+            // P1 (v0.1.4): sin el localizedDescription crudo.
+            throw ShortSourceError.message("No se pudo conectar con TubeHaus.")
         }
     }
 

@@ -457,7 +457,20 @@ actor APIClient {
             // en un error de transporte: quien espera decide si le
             // importa (a las pantallas, no: ver `isCancellation`).
             if error.isCancellation { throw CancellationError() }
-            throw SousVideError.transport(error.localizedDescription)
+            // P1 (v0.1.4): jamás el localizedDescription crudo
+            // (inglés del sistema) en un mensaje enseñable.
+            if let urlError = error as? URLError {
+                switch urlError.code {
+                case .timedOut:
+                    throw SousVideError.transport("El servidor está tardando mucho en responder. Inténtalo de nuevo en un momento.")
+                case .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed,
+                     .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed:
+                    throw SousVideError.transport("No se pudo conectar con el servidor. Revisa tu conexión e inténtalo de nuevo.")
+                default:
+                    throw SousVideError.transport("No se pudo conectar con el servidor.")
+                }
+            }
+            throw SousVideError.transport("No se pudo conectar con el servidor.")
         }
         guard let http = response as? HTTPURLResponse else {
             throw SousVideError.transport("Respuesta no válida.")

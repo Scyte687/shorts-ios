@@ -307,7 +307,7 @@ private struct BridgeSection: View {
             // comprobación) no es un fallo que enseñar.
             statusText = error.isCancellation
                 ? nil
-                : ((error as? BridgeError)?.userMessage ?? error.localizedDescription)
+                : ((error as? BridgeError)?.userMessage ?? "No se pudo conectar con el puente.")
         }
     }
 }

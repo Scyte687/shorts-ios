@@ -150,7 +150,8 @@ extension DownloadCenter: URLSessionDownloadDelegate {
         guard let error, let id = task.taskDescription else { return }
         if (error as NSError).code == NSURLErrorCancelled { return }
         Task { @MainActor [weak self] in
-            self?.fail(id, "La descarga falló: \(error.localizedDescription)")
+            // P1 (v0.1.4): sin el localizedDescription crudo.
+            self?.fail(id, "La descarga falló. Inténtalo de nuevo.")
         }
     }
 }

@@ -92,7 +92,8 @@ struct LoginView: View {
         } catch let error as SousVideError {
             errorMessage = error.userMessage
         } catch {
-            errorMessage = error.localizedDescription
+            // P1 (v0.1.4): sin el localizedDescription crudo.
+            errorMessage = "No se pudo iniciar sesión. Inténtalo de nuevo."
         }
     }
 }
