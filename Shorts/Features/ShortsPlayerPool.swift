@@ -61,6 +61,13 @@ final class ShortsPlayerPool: ObservableObject {
     /// la misma soltada se traga (sería la pausa que nadie pidió).
     private var suppressTapUntil: Date?
     private var manifestAudio: [String: ManifestAudio] = [:]
+    /// La rendición más alta que ofrece el manifiesto maestro
+    /// de cada ítem (v0.1.8), leída de sus `#EXT-X-STREAM-INF`
+    /// en la MISMA lectura que elige el audio original.
+    private var manifestTopResolution: [String: CGSize] = [:]
+    /// Ítems cuya ruta pide forzar la calidad máxima (v0.1.8:
+    /// el HLS de TubeHaus y el respaldo HLS de sousvide).
+    private var forceMaximumQualityIDs: Set<String> = []
     /// Cabeceras HTTP del asset por ítem (v0.1.6: el Bearer de
     /// TubeHaus): viajan en las opciones del AVURLAsset y en la
     /// lectura del manifiesto para el audio original.
@@ -178,6 +185,8 @@ final class ShortsPlayerPool: ObservableObject {
         playerItems[id] = nil
         readyIDs.remove(id)
         manifestAudio[id] = nil
+        manifestTopResolution[id] = nil
+        forceMaximumQualityIDs.remove(id)
         playbackHeaders[id] = nil
     }
 
@@ -196,7 +205,10 @@ final class ShortsPlayerPool: ObservableObject {
                 if let detail = resolved.detail {
                     self.onDetail?(item.id, detail)
                 }
-                self.install(id: item.id, url: resolved.url, headers: resolved.headers)
+                self.install(
+                    id: item.id, url: resolved.url, headers: resolved.headers,
+                    forceMaximumQuality: resolved.forceMaximumQuality
+                )
             } catch {
                 self.resolving.remove(item.id)
                 if error.isCancellation { return }
@@ -234,7 +246,7 @@ final class ShortsPlayerPool: ObservableObject {
         }
     }
 
-    private func install(id: String, url: URL, headers: [String: String]) {
+    private func install(id: String, url: URL, headers: [String: String], forceMaximumQuality: Bool) {
         // Las cabeceras del asset (v0.1.6: el Bearer de
         // TubeHaus) viajan en las opciones del AVURLAsset:
         // AVPlayer las manda al pedir la lista y cada segmento.
@@ -247,16 +259,35 @@ final class ShortsPlayerPool: ObservableObject {
             : AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
         playbackHeaders[id] = headers
         let playerItem = AVPlayerItem(asset: asset)
-        // Ítem 10/15: sin tope salvo en «compatible», que capa a
-        // 1080 en el lado corto (los shorts son verticales:
-        // 1080×1920), como manda la preferencia portada de
-        // sousvide v0.2.1. En «auto» y «mejor calidad»,
-        // `.zero` = sin límite: la variante más alta manda.
-        switch PlaybackPreferences.formatPreference {
-        case "compatible":
-            playerItem.preferredMaximumResolution = CGSize(width: 1080, height: 1920)
-        default:
+        if forceMaximumQuality {
+            // v0.1.8 — calidad máxima FORZADA en las rutas HLS
+            // de YouTube (TubeHaus y el respaldo HLS de
+            // sousvide). Medido contra TubeHaus (Hermes, 5
+            // shorts): cuando el 1080p H.264 SÍ está en el
+            // maestro, AVPlayer por ABR solía quedarse por
+            // debajo porque nadie le pedía el máximo. Aquí se
+            // le pide: pico de bitrate SIN límite (0) y, en
+            // cuanto la lectura del manifiesto (la misma que
+            // elige el audio original) lo conoce, la resolución
+            // máxima fijada a la rendición más alta que ese
+            // maestro ofrece (`applyMaximumQuality`). Hasta
+            // entonces — y si esa lectura no llega — vale el
+            // sin-tope: `.zero` + pico ilimitado.
+            forceMaximumQualityIDs.insert(id)
             playerItem.preferredMaximumResolution = .zero
+            playerItem.preferredPeakBitRate = 0
+        } else {
+            // Ítem 10/15: sin tope salvo en «compatible», que capa a
+            // 1080 en el lado corto (los shorts son verticales:
+            // 1080×1920), como manda la preferencia portada de
+            // sousvide v0.2.1. En «auto» y «mejor calidad»,
+            // `.zero` = sin límite: la variante más alta manda.
+            switch PlaybackPreferences.formatPreference {
+            case "compatible":
+                playerItem.preferredMaximumResolution = CGSize(width: 1080, height: 1920)
+            default:
+                playerItem.preferredMaximumResolution = .zero
+            }
         }
         let player = AVPlayer(playerItem: playerItem)
         player.isMuted = isMuted
@@ -503,9 +534,28 @@ final class ShortsPlayerPool: ObservableObject {
         return nonDubs.count == 1 ? nonDubs.first : nil
     }
 
+    /// Aplica al ítem la fijación de calidad máxima de v0.1.8:
+    /// pico de bitrate sin límite (0) y, si la lectura del
+    /// manifiesto ya conoce la rendición más alta que ofrece el
+    /// maestro de ESTE video, esa resolución como máxima; si
+    /// aún no (o nunca llega), el sin-tope (`.zero`).
+    private func applyMaximumQuality(id: String) {
+        guard forceMaximumQualityIDs.contains(id),
+              let item = playerItems[id]
+        else { return }
+        item.preferredPeakBitRate = 0
+        if let top = manifestTopResolution[id] {
+            item.preferredMaximumResolution = top
+        } else {
+            item.preferredMaximumResolution = .zero
+        }
+    }
+
     /// Lee solo el principio del manifiesto maestro (petición por
     /// rango: si la URL no es una lista HLS, se descarta sin bajar
-    /// el video) y extrae idioma original y doblajes.
+    /// el video) y extrae idioma original y doblajes — y, desde
+    /// v0.1.8, también la rendición más alta que el maestro
+    /// ofrece, de la MISMA lectura.
     private func fetchManifestAudio(url: URL, id: String) {
         let headers = playbackHeaders[id] ?? [:]
         Task { [weak self] in
@@ -517,16 +567,45 @@ final class ShortsPlayerPool: ObservableObject {
             request.setValue("bytes=0-65535", forHTTPHeaderField: "Range")
             guard let (data, _) = try? await URLSession.shared.data(for: request),
                   let text = String(data: data, encoding: .utf8),
-                  text.contains("#EXT-X-MEDIA")
+                  text.contains("#EXT-X-MEDIA") || text.contains("#EXT-X-STREAM-INF")
             else { return }
-            let parsed = Self.parseManifestAudio(text)
             guard let self else { return }
-            self.manifestAudio[id] = parsed
+            if let top = Self.parseManifestTopResolution(text) {
+                self.manifestTopResolution[id] = top
+                self.applyMaximumQuality(id: id)
+            }
+            guard text.contains("#EXT-X-MEDIA") else { return }
+            self.manifestAudio[id] = Self.parseManifestAudio(text)
             // Aplicación tardía si el ítem ya estaba listo sin la señal.
             if let item = self.playerItems[id], item.status == .readyToPlay {
                 self.applyAudioPick(item: item, id: id)
             }
         }
+    }
+
+    /// La resolución más alta de las variantes del manifiesto
+    /// maestro (`RESOLUTION=` de cada `#EXT-X-STREAM-INF`),
+    /// comparando por superficie; nil si el manifiesto no
+    /// declara ninguna (la fijación cae entonces al sin-tope).
+    private static func parseManifestTopResolution(_ text: String) -> CGSize? {
+        var best: CGSize?
+        for line in text.components(separatedBy: "\n") {
+            guard line.hasPrefix("#EXT-X-STREAM-INF:") else { continue }
+            guard let raw = parseAttributeList(line)["RESOLUTION"] else { continue }
+            let parts = raw.split(separator: "x")
+            guard parts.count == 2,
+                  let width = Double(String(parts[0])),
+                  let height = Double(String(parts[1])),
+                  width > 0, height > 0
+            else { continue }
+            let size = CGSize(width: width, height: height)
+            if let current = best,
+               current.width * current.height >= size.width * size.height {
+                continue
+            }
+            best = size
+        }
+        return best
     }
 
     private static func parseManifestAudio(_ text: String) -> ManifestAudio {

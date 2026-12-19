@@ -66,6 +66,13 @@ struct ResolvedPlayback {
     let url: URL
     let detail: ShortDetail?
     var headers: [String: String] = [:]
+    /// La ruta es un HLS del que hay que forzar la calidad
+    /// máxima disponible (v0.1.8): el pool fija en el ítem la
+    /// rendición más alta que ofrezca el manifiesto maestro y
+    /// el pico de bitrate sin límite. Lo marcan SOLO las rutas
+    /// HLS de YouTube (TubeHaus y el respaldo HLS de sousvide);
+    /// el progresivo y las demás fuentes quedan como estaban.
+    var forceMaximumQuality: Bool = false
 }
 
 struct ShortPage {

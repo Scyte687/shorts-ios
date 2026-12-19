@@ -420,7 +420,10 @@ final class YouTubeShortsSource: ShortSource {
                 state.loaded = true
                 ladders[item.id] = state
             }
-            return ResolvedPlayback(url: hls.url, detail: state.detail, headers: hls.headers)
+            return ResolvedPlayback(
+                url: hls.url, detail: state.detail, headers: hls.headers,
+                forceMaximumQuality: true
+            )
         }
         return try await sousvidePlayback(item, attempt: max(0, attempt - 1))
     }
@@ -454,31 +457,34 @@ final class YouTubeShortsSource: ShortSource {
             ladders[item.id] = state
         }
 
-        func pick(_ url: URL?) -> ResolvedPlayback? {
+        /// `isHLS` marca las rutas a las que el pool fuerza la
+        /// calidad máxima (v0.1.8): el AirPlay y el manifiesto
+        /// son HLS; el progresivo es un MP4 y queda como estaba.
+        func pick(_ url: URL?, isHLS: Bool) -> ResolvedPlayback? {
             guard let url, !state.triedURLs.contains(url.absoluteString) else { return nil }
             state.triedURLs.insert(url.absoluteString)
             ladders[item.id] = state
-            return ResolvedPlayback(url: url, detail: state.detail)
+            return ResolvedPlayback(url: url, detail: state.detail, forceMaximumQuality: isHLS)
         }
 
         switch attempt {
         case 0:
-            if let resolved = pick(state.airplayURL) { return resolved }
-            if preference != "compatible", let resolved = pick(state.manifestURL) { return resolved }
-            if let resolved = pick(state.progressiveURL) { return resolved }
+            if let resolved = pick(state.airplayURL, isHLS: true) { return resolved }
+            if preference != "compatible", let resolved = pick(state.manifestURL, isHLS: true) { return resolved }
+            if let resolved = pick(state.progressiveURL, isHLS: false) { return resolved }
             return try await reresolve(item, protocol: "hls", preference: preference)
         case 1:
-            if preference != "compatible", let resolved = pick(state.manifestURL) { return resolved }
+            if preference != "compatible", let resolved = pick(state.manifestURL, isHLS: true) { return resolved }
             return try await reresolve(item, protocol: "hls", preference: preference)
         case 2:
             return try await reresolve(item, protocol: "sabr", preference: preference)
         case 3:
-            if let resolved = pick(state.progressiveURL) { return resolved }
-            if preference == "compatible", let resolved = pick(state.manifestURL) { return resolved }
+            if let resolved = pick(state.progressiveURL, isHLS: false) { return resolved }
+            if preference == "compatible", let resolved = pick(state.manifestURL, isHLS: true) { return resolved }
             throw ShortSourceError.message("Este short no trajo ninguna fuente reproducible.")
         default:
-            if preference == "compatible", let resolved = pick(state.manifestURL) { return resolved }
-            if let resolved = pick(state.progressiveURL) { return resolved }
+            if preference == "compatible", let resolved = pick(state.manifestURL, isHLS: true) { return resolved }
+            if let resolved = pick(state.progressiveURL, isHLS: false) { return resolved }
             throw ShortSourceError.message("Este short no trajo ninguna fuente reproducible.")
         }
     }
@@ -501,11 +507,22 @@ final class YouTubeShortsSource: ShortSource {
         absorb(document, into: &state, baseURL: await client.baseURL)
         state.loaded = true
         ladders[item.id] = state
-        for candidate in [state.airplayURL, state.manifestURL, state.progressiveURL] {
-            if let url = candidate, !state.triedURLs.contains(url.absoluteString) {
+        // Orden de siempre — AirPlay, manifiesto, progresivo —;
+        // los dos primeros son HLS y fuerzan la calidad máxima
+        // en el pool (v0.1.8); el progresivo, no.
+        let candidates: [(url: URL?, isHLS: Bool)] = [
+            (state.airplayURL, true),
+            (state.manifestURL, true),
+            (state.progressiveURL, false)
+        ]
+        for candidate in candidates {
+            if let url = candidate.url, !state.triedURLs.contains(url.absoluteString) {
                 state.triedURLs.insert(url.absoluteString)
                 ladders[item.id] = state
-                return ResolvedPlayback(url: url, detail: state.detail)
+                return ResolvedPlayback(
+                    url: url, detail: state.detail,
+                    forceMaximumQuality: candidate.isHLS
+                )
             }
         }
         throw ShortSourceError.message("Este short no trajo ninguna fuente reproducible.")

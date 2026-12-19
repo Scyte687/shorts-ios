@@ -1,4 +1,4 @@
-# Shorts (iOS) — v0.1.7
+# Shorts (iOS) — v0.1.8
 
 Cliente iOS nativo (SwiftUI) de videos cortos verticales para Enrique:
 pager a pantalla completa estilo X (llenar = recortar, cero franjas),
@@ -513,6 +513,39 @@ DASH) quedó vieja: el CT 219 tiene hoy una ruta HLS nativa.
   gusta», «Ver más tarde» y comentarios. Instagram no se
   toca: el puente sigue apagado por decisión previa.
 
+## v0.1.8 (2026-12-18) — calidad máxima forzada en el HLS de YouTube
+
+Cambio único de la ronda: la fijación de calidad en la
+reproducción de YouTube. Medido por Hermes contra TubeHaus
+(5 shorts): 2/5 ofrecen 1080p H.264 (uno 1080p60), 2/5
+tienen techo 720p en H.264 (YouTube reserva su 1080p a
+VP9/AV1, intocable para AVPlayer) y 1/5 falló. El problema
+no era el techo, sino el ABR: cuando el 1080p SÍ está en el
+maestro HLS, AVPlayer elige por ancho de banda estimado y
+suele quedarse por debajo — la app no le pedía el máximo
+(sin `preferredPeakBitRate` en ninguna parte). Ahora:
+
+- **Peldaño 0 (TubeHaus HLS) y respaldo HLS de sousvide**
+  (AirPlay y manifiesto, también en las re-resoluciones):
+  `ResolvedPlayback.forceMaximumQuality` marca esas rutas
+  y el pool fija en el `AVPlayerItem`
+  `preferredPeakBitRate = 0` (sin límite) y
+  `preferredMaximumResolution` a la rendición MÁS ALTA que
+  ofrezca el manifiesto maestro de ese video — leída de
+  sus `#EXT-X-STREAM-INF` en la MISMA lectura por rango
+  que ya elegía el audio original (`acont=original`), y
+  aplicada al ítem en cuanto esa lectura llega.
+- **Sin lectura de manifiesto** (falla, no es HLS o no
+  declara variantes): la fijación vale igual con el
+  sin-tope — `preferredMaximumResolution = .zero` y pico
+  ilimitado — desde la instalación del ítem.
+- **El resto, intacto**: el progresivo de sousvide (MP4)
+  no se marca y sigue con la preferencia de formato de
+  siempre; la mezcla del «Siguiendo» v0.1.7, la lista
+  shortsdata, la cadena TubeHaus→sousvide, likes/
+  comentarios en sousvide, el audio ORIGINAL e Instagram
+  quedan exactamente como estaban.
+
 ## v0.1.7 (2026-12-18) — mezcla real en el «Siguiendo» de YouTube
 
 Cambio único de la ronda: la agregación del «Siguiendo» de
@@ -661,3 +694,10 @@ mientras quedara otro canal con vídeos por servir.
   al seguir deslizando deben aparecer canales nuevos de la
   lista, no otra vez los mismos seis del principio; ningún
   short se repite en la sesión.
+- v0.1.8 (lo que esta ronda cambia): los shorts de
+  YouTube se ven **a la máxima calidad que el maestro HLS
+  ofrece** en Wi-Fi — un short con 1080p H.264 disponible
+  debe arrancar y mantenerse en 1080p, no quedarse en
+  720p o menos por el ABR; los de techo 720p en H.264 se
+  siguen viendo a 720p (su 1080p es VP9/AV1 y AVPlayer no
+  puede con él: no es un fallo de la app).
