@@ -6,6 +6,11 @@ struct SettingsView: View {
     @EnvironmentObject private var session: SessionStore
     @AppStorage("fillModeDefault") private var fillModeDefaultRaw = FillMode.fill.rawValue
     @AppStorage(PlaybackPreferences.formatPreferenceKey) private var formatPreference = "auto"
+    @State private var showResetLearning = false
+    /// ¿Hay semilla de Instagram guardada? Decide el texto del
+    /// restablecer (con semilla vuelve a ella; sin semilla, a
+    /// neutro). Se relee en cada aparición, como el resto.
+    @State private var hasLearningSeed = AffinityStore.shared.hasSeed
 
     var body: some View {
         NavigationStack {
@@ -25,6 +30,40 @@ struct SettingsView: View {
                 } footer: {
                     Text("«Llenar» recorta el video como en X, sin franjas. «Encajar» lo enseña entero sobre su propio fondo borroso. Puedes cambiarlo en cada video desde el riel de acciones.\n\nEl formato es el de sousvide: «Compatible (H.264)» fuerza la ruta segura de códecs (tope 1080p y el manifiesto directo al final de la escalera) — la salida para los shorts que no reproducen. «Mejor calidad» no capa nada: la variante más alta manda.")
                 }
+
+                Section {
+                    Button(role: .destructive) {
+                        showResetLearning = true
+                    } label: {
+                        Text(hasLearningSeed
+                            ? "Restablecer aprendizaje (vuelve a tus gustos de Instagram)"
+                            : "Restablecer aprendizaje")
+                    }
+                } header: {
+                    Text("Aprendizaje")
+                } footer: {
+                    Text(hasLearningSeed
+                        ? "La app aprende en el propio dispositivo qué canales y temas te gustan (me gusta, guardados y cuánto ves de cada short) y con eso mezcla el «Siguiendo» y ordena el «Para ti». Nada de esto sale del teléfono. Restablecer borra lo aprendido en la app y vuelve a la semilla de tus gustos de Instagram."
+                        : "La app aprende en el propio dispositivo qué canales y temas te gustan (me gusta, guardados y cuánto ves de cada short) y con eso mezcla el «Siguiendo» y ordena el «Para ti». Nada de esto sale del teléfono. Restablecer borra lo aprendido y vuelve a neutro.")
+                }
+                .confirmationDialog(
+                    "¿Restablecer el aprendizaje?",
+                    isPresented: $showResetLearning,
+                    titleVisibility: .visible
+                ) {
+                    Button(hasLearningSeed
+                        ? "Volver a mis gustos de Instagram"
+                        : "Borrar lo aprendido", role: .destructive) {
+                        AffinityStore.shared.reset()
+                        hasLearningSeed = AffinityStore.shared.hasSeed
+                    }
+                    Button("Cancelar", role: .cancel) {}
+                } message: {
+                    Text(hasLearningSeed
+                        ? "Se borra lo aprendido en la app y la afinidad vuelve a la semilla de tu historial de Instagram."
+                        : "Se borran todas las puntuaciones de canales y temas aprendidas en la app.")
+                }
+                .onAppear { hasLearningSeed = AffinityStore.shared.hasSeed }
 
                 TubeHausPairingSection()
 

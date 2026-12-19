@@ -284,7 +284,43 @@ final class ShortsFeedModel: ObservableObject {
     /// segundos vistos: se convierte en la señal de la fuente.
     func reportViewing(id: String, watchedSeconds: Double) {
         guard let item = items.first(where: { $0.id == id }) else { return }
+        recordViewingSignal(item, watchedSeconds: watchedSeconds)
         Task { await source.reportViewing(item, watchedSeconds: watchedSeconds) }
+    }
+
+    // MARK: - Aprendizaje local (v0.1.9)
+
+    /// Las señales de afinidad SOLO se registran para YouTube:
+    /// Instagram no aprende ni se reordena (su fuente queda
+    /// intacta). Todo queda en el dispositivo (`AffinityStore`).
+    private var learnsAffinity: Bool { source.id == "youtube" }
+
+    private func recordAffinity(_ item: ShortItem, delta: Double) {
+        guard learnsAffinity, delta != 0 else { return }
+        AffinityStore.shared.record(
+            channelID: item.channelID,
+            topics: TopicExtractor.topics(fromTitle: item.title, keywords: item.keywords),
+            delta: delta
+        )
+    }
+
+    /// La señal de visionado al SALIR de un vídeo (cambio de
+    /// página en el pager o paso a segundo plano, vía el
+    /// `flushViewing` del pool): % visto = segundos sonados /
+    /// duración — los segundos SUMAN los bucles, así que un
+    /// vídeo visto entero dos veces pasa del 100 %.
+    /// - ≥90 %: +1. Con bucle completo extra (≥180 %): +0,5 más.
+    /// - Salto rápido (<2 s sonados o <25 %): −1.
+    /// - Parcial intermedio: 0 (neutro, no se registra nada).
+    private func recordViewingSignal(_ item: ShortItem, watchedSeconds: Double) {
+        guard learnsAffinity else { return }
+        let duration = item.duration ?? 0
+        let fraction = duration > 0 ? watchedSeconds / duration : 0
+        if watchedSeconds < 2 || (duration > 0 && fraction < 0.25) {
+            recordAffinity(item, delta: -1)
+        } else if duration > 0, fraction >= 0.9 {
+            recordAffinity(item, delta: fraction >= 1.8 ? 1.5 : 1)
+        }
     }
 
     // MARK: - Acciones sociales
@@ -302,6 +338,10 @@ final class ShortsFeedModel: ObservableObject {
             if let confirmed = try await source.setLiked(items[index], liked: target) {
                 items[index].likeCount = confirmed
             }
+            // Señal de afinidad (v0.1.9), solo si la fuente la
+            // confirmó: dar «me gusta» +2; quitarlo −1 (la
+            // mitad: revierte parte, no todo).
+            recordAffinity(items[index], delta: target ? 2 : -1)
         } catch {
             items[index].liked = previousLiked
             items[index].likeCount = previousCount
@@ -328,6 +368,9 @@ final class ShortsFeedModel: ObservableObject {
         }
         do {
             try await source.setSaved(item, saved: target)
+            // Señal de afinidad (v0.1.9), solo confirmada:
+            // guardar +1,5; quitar de guardados −0,75 (la mitad).
+            recordAffinity(item, delta: target ? 1.5 : -0.75)
         } catch {
             if mode == .saved, !target {
                 // Reinsertar donde estaba si la fuente dijo que no.

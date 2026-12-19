@@ -47,8 +47,12 @@ final class ChromeController: ObservableObject {
     /// El pager de un guardado está abierto sobre la rejilla
     /// (lo declara SOLO la vista de Guardados).
     private var savedPagerOpen = false
+    /// El pager de un resultado de búsqueda está abierto sobre
+    /// la cuadrícula (v0.1.9; lo declara SOLO la vista de
+    /// Buscar, con el mismo papel que el de Guardados).
+    private var searchPagerOpen = false
 
-    private var inPager: Bool { pagerTabActive || savedPagerOpen }
+    private var inPager: Bool { pagerTabActive || savedPagerOpen || searchPagerOpen }
 
     /// Cualquier interacción real: enseña el cromo y rearma el
     /// fundido.
@@ -101,6 +105,19 @@ final class ChromeController: ObservableObject {
     /// raíz la tenga por no-pager.
     func setSavedPagerOpen(_ open: Bool) {
         savedPagerOpen = open
+        if open {
+            poke()
+        } else if !pagerTabActive {
+            hideTask?.cancel()
+            visible = true
+        }
+    }
+
+    /// La vista de Buscar declara si el pager de un resultado
+    /// está abierto sobre su cuadrícula (v0.1.9): mismo papel
+    /// que `setSavedPagerOpen`.
+    func setSearchPagerOpen(_ open: Bool) {
+        searchPagerOpen = open
         if open {
             poke()
         } else if !pagerTabActive {

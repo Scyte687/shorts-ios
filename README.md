@@ -1,4 +1,4 @@
-# Shorts (iOS) — v0.1.8
+# Shorts (iOS) — v0.1.9
 
 Cliente iOS nativo (SwiftUI) de videos cortos verticales para Enrique:
 pager a pantalla completa estilo X (llenar = recortar, cero franjas),
@@ -546,6 +546,106 @@ suele quedarse por debajo — la app no le pedía el máximo
   comentarios en sousvide, el audio ORIGINAL e Instagram
   quedan exactamente como estaban.
 
+## v0.1.9 (2026-12-18) — aprendizaje local de gustos (canal + temas), semilla de Instagram y Buscar en cuadrícula
+
+La ronda del aprendizaje: la app aprende en el propio
+dispositivo qué le gusta a Enrique y lo usa para mezclar el
+«Siguiendo» y ordenar el «Para ti» de YouTube. Todo local
+(UserDefaults); ningún servidor se entera de estas
+puntuaciones, y la fuente de Instagram queda intacta (no
+registra señales ni se reordena con ellas).
+
+- **AffinityStore (nuevo, `Shorts/Core/`)**: puntuación por
+  `channel_id` y por TEMA, cada una en [−10, +10] con la
+  fecha de su última señal. Al leer se aplica decaimiento
+  exponencial con vida media de ~14 días (lo reciente pesa
+  más; lo viejo se apaga solo). Sin datos = neutro (0). API:
+  `score(channelID)`, `topicScore`, `record(channelID,
+  topics, delta)`, `reset()`.
+- **Señales** (solo YouTube; se registran cuando la fuente
+  confirma la acción): «me gusta» +2 (quitarlo −1, la
+  mitad); guardar/«Ver más tarde» +1,5 (quitarlo −0,75);
+  al salir de un vídeo (cambio de página o paso a segundo
+  plano), ≥90 % visto +1 y bucle completo extra (≥180 %
+  sumando bucles) +0,5 más; salto rápido (<2 s sonados o
+  <25 % visto) −1; visionado parcial intermedio, 0. Las
+  mismas señales alimentan el canal Y los temas del vídeo
+  con los mismos pesos.
+- **Temas**: se extraen de cada short — hashtags del título
+  y palabras significativas del título (más los `tags` de
+  TubeHaus cuando vienen) — normalizados (minúsculas, sin
+  acentos), fuera palabras vacías ES/EN, tokens de 1–2
+  letras y puramente numéricos; máximo 8 por vídeo. La
+  puntuación combinada de un vídeo = afinidad de su canal +
+  suma de afinidades de sus temas, con la parte de temas
+  acotada a ±5 para que un título cargado no eclipse al
+  canal.
+- **Semilla desde Instagram (arranque NO frío)**: el
+  `canales.json` publicado SÍ trae el `puntaje` por entrada
+  (likes×3 + guardados×2 + seguido×1 del historial real de
+  Instagram; rango 12–475 en el archivo, 12–283 entre los
+  canales con `channel_id`). `ChannelListClient` lo
+  decodifica de forma aditiva (la resolución de ids no
+  cambia) y la semilla se normaliza lineal a [0,5, 9] con
+  `0,5 + 8,5 × (puntaje − 12) / (475 − 12)`: el canal más
+  querido arranca en afinidad alta (+9) y el menor en
+  neutro positivo (+0,5). La semilla se guarda APARTE de
+  las puntuaciones vivas y se aplica UNA sola vez (lo que
+  el uso ya movió no se re-siembra al arrancar). Los temas
+  NO se siembran: la exportación de Instagram no trae
+  textos de posts, solo autor y enlace.
+- **Efecto en «Siguiendo»** (sobre la mezcla v0.1.7, sin
+  romper la regla de nunca dos seguidos del mismo creador
+  ni el sin-repetidos de sesión): cada canal se clasifica
+  por su afinidad efectiva — alta (≥ +3), neutra (−1…+3 o
+  sin datos), baja (−4…−1), muy baja (< −4) — y eso modula
+  frecuencia y rebanada: alta entra en cada vuelta con
+  rebanada de 4; neutra, como en v0.1.7 (cada vuelta,
+  rebanada 4); baja, una de cada 3 vueltas y rebanada de
+  2; muy baja, una de cada 6 vueltas y rebanada de 1 (las
+  vueltas de baja/muy baja van desfasadas por la posición
+  del canal en la lista). Si la modulación dejara una
+  página vacía (p. ej. queda un solo canal en vuelta de
+  silencio), se sirve sin modular antes que enseñar nada.
+  Dentro de la cola de cada canal, los vídeos se sirven
+  antes si sus TEMAS gustan (reorden intra-cola estable por
+  afinidad de temas al descargar el estante), sin tocar la
+  rotación entre canales. **Exploración**: ~20 % de los
+  huecos de cada página (uno de cada cinco) se sirve
+  prefiriendo un canal neutro o sin datos, para que los
+  nuevos puedan ganarse su sitio. Arranque en frío sin
+  semilla ni señales: todo neutro y el comportamiento es
+  el de v0.1.7.
+- **Efecto en «Para ti»**: cada página de candidatos (de
+  TubeHaus y del respaldo de sousvide) se reordena de
+  forma estable por la puntuación combinada — suben los de
+  afinidad positiva, bajan los de negativa — SIN descartar
+  ningún vídeo.
+- **Ajustes → Aprendizaje**: «Restablecer aprendizaje
+  (vuelve a tus gustos de Instagram)» con confirmación:
+  borra lo aprendido en la app y vuelve a la SEMILLA (sin
+  semilla disponible, a cero/neutro); los temas vuelven a
+  cero siempre.
+- **Buscar, presentación nueva (patrón Instagram)**: los
+  resultados ya no se reproducen solos al buscar. La
+  búsqueda enseña una CUADRÍCULA de miniaturas (portada,
+  título y autor por celda, con su duración); al tocar una
+  se abre el pager vertical de siempre empezando en ese
+  vídeo y con el resto de resultados como cola en su
+  orden, por la escalera estándar TubeHaus → sousvide con
+  calidad máxima y audio original, y con las señales de
+  aprendizaje contando como en cualquier reproducción. La
+  cuadrícula pagina como antes (pide más al acercarse al
+  final, pull-to-refresh recarga) y reenviar el mismo
+  término tras un error sí recarga. Estados en español:
+  «Sin resultados para…» y error de carga con Reintentar;
+  ante el límite transitorio de YouTube sobre sousvide, la
+  búsqueda NO reintenta sin filtro contra el servidor
+  limitado (antes lo hacía ante cualquier error): el error
+  sube tal cual y se enseña su mensaje («YouTube está
+  limitando al servidor en este momento…») con su botón de
+  reintentar.
+
 ## v0.1.7 (2026-12-18) — mezcla real en el «Siguiendo» de YouTube
 
 Cambio único de la ronda: la agregación del «Siguiendo» de
@@ -701,3 +801,15 @@ mientras quedara otro canal con vídeos por servir.
   720p o menos por el ABR; los de techo 720p en H.264 se
   siguen viendo a 720p (su 1080p es VP9/AV1 y AVPlayer no
   puede con él: no es un fallo de la app).
+- v0.1.9 (lo que esta ronda cambia): el «Siguiendo» de
+  YouTube **sale ya mezclado con tus gustos de Instagram**
+  (los canales que más te gustaban allí salen más y con
+  más shorts por visita) y sigue aprendiendo en el
+  teléfono: da «me gusta», guarda y deja terminar los
+  shorts de un canal y debe salir aún más; salta rápido
+  varios de otro y debe espaciarse hasta casi desaparecer
+  (sin llegar a cero: reaparece de vez en cuando). En
+  Ajustes → Aprendizaje, «Restablecer aprendizaje» vuelve
+  a la semilla de Instagram. Y **Buscar ya no reproduce
+  solo**: enseña la cuadrícula de resultados y el vídeo
+  que tocas abre el pager con los demás detrás.

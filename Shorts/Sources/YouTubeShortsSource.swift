@@ -85,12 +85,30 @@ final class YouTubeShortsSource: ShortSource {
         }
         let response = try await client.feed()
         let shorts = response.items.map(\.video).filter { $0.type == "short" }
-        return ShortPage(items: await markSaved(shorts.map(Self.makeItem)), nextCursor: nil)
+        return ShortPage(items: await markSaved(Self.reorderByAffinity(shorts.map(Self.makeItem))), nextCursor: nil)
+    }
+
+    /// El reorden por afinidad del «Para ti» (v0.1.9): cada
+    /// página de candidatos se reordena por la puntuación
+    /// COMBINADA (canal + temas acotados) de forma ESTABLE —
+    /// suben los de afinidad positiva, bajan los de negativa —
+    /// SIN descartar ningún vídeo. Sin señales, todas las
+    /// puntuaciones son la semilla o 0 y el orden del motor
+    /// se respeta entre iguales.
+    static func reorderByAffinity(_ items: [ShortItem]) -> [ShortItem] {
+        let store = AffinityStore.shared
+        return items
+            .map { (item: $0, score: store.combinedScore(
+                channelID: $0.channelID,
+                topics: TopicExtractor.topics(fromTitle: $0.title, keywords: $0.keywords)
+            )) }
+            .sorted { $0.score > $1.score }
+            .map(\.item)
     }
 
     private func tubehausFeedPage() async throws -> ShortPage {
         let items = try await tubehaus.shortsNext(amount: 12, seed: seedID, skip: shownIDs)
-        let shorts = items.map(Self.makeTubeHausItem)
+        let shorts = Self.reorderByAffinity(items.map(Self.makeTubeHausItem))
         shownIDs.append(contentsOf: shorts.map(\.id))
         if shownIDs.count > 400 { shownIDs.removeFirst(shownIDs.count - 400) }
         persistShown()
@@ -151,6 +169,13 @@ final class YouTubeShortsSource: ShortSource {
     /// es la mitad de la regla de no-consecutivos.
     private var followingLastChannelID: String?
     private var followingSeen: Set<String> = []
+    /// Vuelta de barrido en curso (v0.1.9): sube cada vez que
+    /// el barrido da la vuelta a la lista entera. Es el reloj
+    /// de la modulación por afinidad: los canales de afinidad
+    /// baja solo son elegibles una de cada 3 vueltas, y los de
+    /// muy baja una de cada 6 (desfasados por su posición en
+    /// la lista, para que no salgan todos a la vez).
+    private var followingSweepRound = 0
 
     /// La mezcla de v0.1.7, en números: rebanada de 4 shorts por
     /// canal y visita, página de 24 (seis canales por página si
@@ -190,6 +215,10 @@ final class YouTubeShortsSource: ShortSource {
             // caché); solo si no resuelve nada, el respaldo de
             // las suscripciones de sousvide, con su error
             // propagado tal cual si también falla.
+            // La semilla de afinidad (v0.1.9): el `puntaje`
+            // de esta misma lista siembra la afinidad de
+            // canales (una sola vez; ver AffinityStore).
+            await channelList.resolveChannelSeed()
             if let ids = await channelList.resolveChannelIDs() {
                 followingChannelIDs = ids
             } else {
@@ -199,6 +228,7 @@ final class YouTubeShortsSource: ShortSource {
             channelsDone = []
             channelQueues = [:]
             followingScanIndex = 0
+            followingSweepRound = 0
             followingLastChannelID = nil
             followingSeen = []
         }
@@ -206,10 +236,20 @@ final class YouTubeShortsSource: ShortSource {
         var pageItems: [ShortItem] = []
         var batches = 0
         var stalledRounds = 0
+        var affinityFallbackUsed = false
         while pageItems.count < Self.followingPageSize,
               batches < Self.followingMaxBatchesPerPage,
               stalledRounds < 3 {
-            let group = collectFollowingGroup(channelIDs: channelIDs)
+            var group = collectFollowingGroup(channelIDs: channelIDs)
+            if group.isEmpty, pageItems.isEmpty, !affinityFallbackUsed {
+                // La modulación por afinidad dejó la vuelta sin
+                // ningún canal elegible (p. ej. queda UN canal
+                // de afinidad muy baja en su vuelta de silencio):
+                // se sirve sin modular antes que dejar la
+                // pestaña vacía. Una sola vez por página.
+                affinityFallbackUsed = true
+                group = collectFollowingGroup(channelIDs: channelIDs, ignoreAffinity: true)
+            }
             if group.isEmpty { break }
             // Descargar solo los canales del grupo con la cola
             // vacía (los demás ya tienen su rebanada en memoria):
@@ -253,20 +293,62 @@ final class YouTubeShortsSource: ShortSource {
     /// llegar al final). Un canal entra si tiene cola por servir
     /// o estante por descargar; el grupo vacío significa que una
     /// vuelta entera no encontró nada: la lista está agotada.
-    private func collectFollowingGroup(channelIDs: [String]) -> [String] {
+    private func collectFollowingGroup(channelIDs: [String], ignoreAffinity: Bool = false) -> [String] {
         guard !channelIDs.isEmpty else { return [] }
         var group: [String] = []
         var scanned = 0
         while group.count < Self.followingBatchSize, scanned < channelIDs.count {
-            let channelID = channelIDs[followingScanIndex]
+            let position = followingScanIndex
+            let channelID = channelIDs[position]
             followingScanIndex = (followingScanIndex + 1) % channelIDs.count
+            if followingScanIndex == 0 { followingSweepRound += 1 }
             scanned += 1
             if !(channelQueues[channelID] ?? []).isEmpty
                 || !channelsDone.contains(channelID) {
+                // Modulación por afinidad (v0.1.9): alta y
+                // neutra entran en cada vuelta; baja, una de
+                // cada 3; muy baja, una de cada 6 — desfasado
+                // por la posición del canal en la lista. Sin
+                // señales todo es neutro (o semilla) y el
+                // barrido es el de v0.1.7.
+                if !ignoreAffinity,
+                   !Self.affinityEligible(
+                       tier: AffinityStore.shared.tier(channelID: channelID),
+                       round: followingSweepRound, position: position
+                   ) {
+                    continue
+                }
                 group.append(channelID)
             }
         }
         return group
+    }
+
+    /// ¿Le toca vuelta a un canal de esta clase en esta
+    /// vuelta de barrido? Alta y neutra: siempre. Baja: una
+    /// de cada 3. Muy baja: una de cada 6.
+    private static func affinityEligible(
+        tier: AffinityStore.Tier, round: Int, position: Int
+    ) -> Bool {
+        switch tier {
+        case .high, .neutral:
+            return true
+        case .low:
+            return (round + position) % 3 == 0
+        case .veryLow:
+            return (round + position) % 6 == 0
+        }
+    }
+
+    /// La rebanada por visita según la afinidad del canal
+    /// (v0.1.9): alta 4, neutra 4 (como en v0.1.7), baja 2 y
+    /// muy baja 1.
+    private static func sliceSize(for channelID: String) -> Int {
+        switch AffinityStore.shared.tier(channelID: channelID) {
+        case .high, .neutral: return followingSliceSize
+        case .low: return 2
+        case .veryLow: return 1
+        }
     }
 
     /// Descarga la siguiente página del estante de shorts de cada
@@ -316,7 +398,19 @@ final class YouTubeShortsSource: ShortSource {
                 }
             }
             if !newItems.isEmpty {
-                channelQueues[channelID, default: []].append(contentsOf: newItems)
+                // Reorden intra-cola por temas (v0.1.9): dentro
+                // del estante de ESTE canal, primero los vídeos
+                // cuyos temas gustan (estable). La rotación
+                // entre canales y la regla de no-consecutivos
+                // no se tocan: esto solo ordena la cola propia.
+                let store = AffinityStore.shared
+                let ordered = newItems
+                    .map { (item: $0, score: store.topicsScore(
+                        TopicExtractor.topics(fromTitle: $0.title, keywords: $0.keywords)
+                    )) }
+                    .sorted { $0.score > $1.score }
+                    .map(\.item)
+                channelQueues[channelID, default: []].append(contentsOf: ordered)
             } else if response.nextCursor == nil || response.nextCursor == previousCursor {
                 channelsDone.insert(channelID)
             }
@@ -339,17 +433,32 @@ final class YouTubeShortsSource: ShortSource {
         var servedPerChannel: [String: Int] = [:]
         var picker = 0
         while pageItems.count < Self.followingPageSize, !group.isEmpty {
+            // Exploración (v0.1.9): ~20 % de los huecos de la
+            // página (uno de cada cinco) se sirve prefiriendo
+            // un canal NEUTRO o sin datos del grupo, para que
+            // los canales nuevos puedan ganarse su sitio
+            // aunque los de afinidad alta dominen la mezcla.
+            // Si no hay ninguno disponible, el hueco se sirve
+            // con la rotación normal.
+            let explorationSlot = pageItems.count % 5 == 4
             var chosenIndex: Int?
-            for offset in 0..<group.count {
-                let index = (picker + offset) % group.count
-                let channelID = group[index]
-                guard (servedPerChannel[channelID] ?? 0) < Self.followingSliceSize,
-                      !(channelQueues[channelID] ?? []).isEmpty
-                else { continue }
-                if allowSameChannel || channelID != followingLastChannelID {
-                    chosenIndex = index
-                    break
+            for pass in 0..<(explorationSlot ? 2 : 1) {
+                for offset in 0..<group.count {
+                    let index = (picker + offset) % group.count
+                    let channelID = group[index]
+                    guard (servedPerChannel[channelID] ?? 0) < Self.sliceSize(for: channelID),
+                          !(channelQueues[channelID] ?? []).isEmpty
+                    else { continue }
+                    if pass == 0, explorationSlot,
+                       AffinityStore.shared.tier(channelID: channelID) != .neutral {
+                        continue
+                    }
+                    if allowSameChannel || channelID != followingLastChannelID {
+                        chosenIndex = index
+                        break
+                    }
                 }
+                if chosenIndex != nil { break }
             }
             guard let index = chosenIndex else { break }
             let channelID = group[index]
@@ -374,7 +483,18 @@ final class YouTubeShortsSource: ShortSource {
         let response: SearchResponse
         do {
             response = try await client.search(query: query, cursor: cursor, type: "short")
+        } catch let error as SousVideError {
+            // Ante el límite transitorio de YouTube sobre
+            // sousvide (429/RATE_LIMITED) NO se reintenta sin
+            // filtro: sería martillar a un servidor ya
+            // limitado y taparía el aviso. El error sube tal
+            // cual y la cuadrícula enseña su mensaje en
+            // español con su botón de reintentar. La
+            // cancelación tampoco se reintenta.
+            if case .rateLimited = error { throw error }
+            response = try await client.search(query: query, cursor: cursor)
         } catch {
+            if error.isCancellation { throw error }
             response = try await client.search(query: query, cursor: cursor)
         }
         let cards = response.items.compactMap { item -> VideoCard? in

@@ -70,10 +70,17 @@ final class ChannelListClient {
     /// decodificador. Todo opcional: la tolerancia manda.
     private struct Entry: Decodable {
         let clase: String?
+        /// El puntaje del historial de Instagram (v0.1.9):
+        /// likes×3 + guardados×2 + seguido×1, rango 12–475 en
+        /// el archivo fuente. El JSON publicado SÍ lo trae (a
+        /// nivel de entrada); alimenta la SEMILLA de afinidad
+        /// de canales, no la lista de ids.
+        let puntaje: Double?
         let canalYoutube: Canal?
 
         enum CodingKeys: String, CodingKey {
             case clase
+            case puntaje
             case canalYoutube = "canal_youtube"
         }
 
@@ -122,6 +129,53 @@ final class ChannelListClient {
               let entries = try? JSONDecoder().decode([Entry].self, from: data)
         else { return nil }
         return Self.usefulIDs(from: entries)
+    }
+
+    // MARK: - Semilla de afinidad (v0.1.9)
+
+    private static let seedCacheKey = "shortsdataChannelSeed.v1"
+
+    /// La semilla de afinidad de canales: id → `puntaje` crudo
+    /// de su entrada en la lista (solo claro/dudoso con id y
+    /// puntaje). Se resuelve con la misma disciplina que los
+    /// ids (red → caché) y se vuelca a `AffinityStore`, que la
+    /// normaliza, la guarda aparte y la aplica una sola vez.
+    /// Si el JSON no trajera el campo, no hay semilla y el
+    /// arranque es neutro, como estaba previsto.
+    func resolveChannelSeed() async {
+        if let fresh = await fetchChannelSeed(), !fresh.isEmpty {
+            if let data = try? JSONEncoder().encode(fresh) {
+                UserDefaults.standard.set(data, forKey: Self.seedCacheKey)
+            }
+            AffinityStore.shared.applySeed(rawScores: fresh)
+            return
+        }
+        if let data = UserDefaults.standard.data(forKey: Self.seedCacheKey),
+           let cached = try? JSONDecoder().decode([String: Double].self, from: data),
+           !cached.isEmpty {
+            AffinityStore.shared.applySeed(rawScores: cached)
+        }
+    }
+
+    private func fetchChannelSeed() async -> [String: Double]? {
+        var request = URLRequest(url: Self.listURL)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        guard let (data, response) = try? await urlSession.data(for: request),
+              let http = response as? HTTPURLResponse,
+              http.statusCode == 200,
+              let entries = try? JSONDecoder().decode([Entry].self, from: data)
+        else { return nil }
+        var scores: [String: Double] = [:]
+        for entry in entries {
+            guard entry.clase == "claro" || entry.clase == "dudoso",
+                  let puntaje = entry.puntaje,
+                  let raw = entry.canalYoutube?.channelID
+            else { continue }
+            let id = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty, scores[id] == nil else { continue }
+            scores[id] = puntaje
+        }
+        return scores
     }
 
     /// El filtro de la lista: clase «claro»/«dudoso», id
