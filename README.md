@@ -1,4 +1,4 @@
-# Shorts (iOS) — v0.1.5
+# Shorts (iOS) — v0.1.6
 
 Cliente iOS nativo (SwiftUI) de videos cortos verticales para Enrique:
 pager a pantalla completa estilo X (llenar = recortar, cero franjas),
@@ -6,8 +6,10 @@ con dos fuentes intercambiables detrás de una sola interfaz
 (`ShortSource`):
 
 - **YouTube Shorts**, compuesta de sus dos servidores (ver la
-  evaluación abajo): el feed sale de **TubeHaus** (CT 219) y la
-  reproducción, los comentarios, el «me gusta» y las suscripciones
+  evaluación abajo): el feed y la reproducción HLS salen de
+  **TubeHaus** (CT 219) — con la escalera de sousvide como
+  respaldo de reproducción por vídeo (v0.1.6) — y los
+  comentarios, el «me gusta», el guardado y las suscripciones
   de **sousvide** (CT 224).
 - **Instagram Reels**, de su cuenta secundaria de consumo
   (`urbano.mensulas0k`) a través de un puente propio en su propio
@@ -471,6 +473,45 @@ el servidor y servido como JSON estático en
   propia solo decide QUÉ canales se agregan y no se escribe
   nada en sousvide con ella.
 
+## v0.1.6 (2026-12-18) — la reproducción de YouTube pasa a TubeHaus HLS
+
+Cambio único de la ronda: ver un short de YouTube ya no sale
+del HLS de sousvide, sino del HLS de TubeHaus. Lo midió
+Hermes en el servidor sobre 60 shorts: **sousvide solo
+reproduce el 12 %** — en el resto su librería youtubei.js
+devuelve «No playable direct formats (SABR or DRM)» — y
+**TubeHaus sirve el 98 % de esos mismos vídeos**. La
+evaluación del «Paso 0» (TubeHaus = solo MP4 progresivo o
+DASH) quedó vieja: el CT 219 tiene hoy una ruta HLS nativa.
+
+- **La URL**: `GET /api/p/hls/<videoId>.m3u8` de TubeHaus —
+  lista maestra HLS para AVPlayer (H.264/AAC, 360p–1080p),
+  con el audio original y los doblajes como grupos del
+  manifiesto; los segmentos SABR los resuelve el propio
+  servidor, transparente para la app. La autenticación es el
+  MISMO `Authorization: Bearer` del emparejamiento que la app
+  ya usa para el motor de descubrimiento: la cabecera viaja
+  en las opciones del `AVURLAsset`
+  (`AVURLAssetHTTPHeaderFieldsKey`), así que AVPlayer la
+  manda en la lista y en cada segmento, y también en la
+  lectura del manifiesto con la que el pool elige el audio
+  ORIGINAL (el mecanismo portado de sousvide v0.2.1 no
+  cambia: `acont=original` manda).
+- **La cadena de respaldo**: peldaño 0 = TubeHaus HLS;
+  peldaños 1+ = la escalera de sousvide v0.2.1 DESPLAZADA
+  (su intento 0 es aquí el 1: AirPlay → manifiesto →
+  re-resolución HLS → re-resolución SABR → progresivo). Si
+  TubeHaus no está vinculado (sin token), el peldaño 0 es
+  directamente el 0 de sousvide, como siempre. Entre ambos
+  caminos la cobertura medida es ~99 %.
+- **El detalle no cambia de sitio**: conteos, «me gusta»,
+  avatar y @ del canal siguen saliendo del documento de
+  watch de sousvide, que en el peldaño 0 se pide en mejor
+  esfuerzo y sin bloquear el arranque (si falla, el short
+  suena igual). Sousvide sigue siendo la cuenta de «me
+  gusta», «Ver más tarde» y comentarios. Instagram no se
+  toca: el puente sigue apagado por decisión previa.
+
 ## La app
 
 - **Pager vertical** (una página por short, snap, autoplay al
@@ -561,3 +602,10 @@ el servidor y servido como JSON estático en
   caído) el «Siguiendo» sigue cargando igual que antes,
   primero de la caché de la lista y, si nunca se descargó,
   de las suscripciones de sousvide.
+- v0.1.6 (lo que esta ronda cambia): los shorts de YouTube
+  **suenan casi todos** — la prueba es deslizar el «Para ti»
+  y el «Siguiendo» y contar cuántos quedan en error: con la
+  medición del servidor deberían ser ~1 de cada 100, no la
+  mayoría; un short multidoblaje sigue arrancando en audio
+  original; y el «me gusta», el guardado y los comentarios
+  se siguen reflejando en sousvide igual que antes.

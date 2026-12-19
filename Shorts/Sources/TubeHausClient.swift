@@ -172,6 +172,21 @@ actor TubeHausClient {
         return response.items
     }
 
+    /// La URL de reproducción HLS de un video y la cabecera que
+    /// el asset debe mandar: `GET /api/p/hls/<id>.m3u8`, lista
+    /// maestra nativa para AVPlayer (H.264/AAC, 360p–1080p,
+    /// audio original y doblajes como grupos del manifiesto);
+    /// los segmentos SABR los resuelve el propio servidor, así
+    /// que para la app es un HLS cualquiera con Bearer. nil si
+    /// TubeHaus no está vinculado (sin token no hay URL que
+    /// pedir: el llamante cae a su respaldo).
+    func hlsPlayback(videoID: String) -> (url: URL, headers: [String: String])? {
+        guard let token = Self.loadToken(),
+              let url = URL(string: "\(Self.baseURL.absoluteString)/api/p/hls/\(videoID).m3u8")
+        else { return nil }
+        return (url, ["Authorization": "Bearer \(token)"])
+    }
+
     struct SignalBody: Encodable {
         let id: String
         let authorId: String?

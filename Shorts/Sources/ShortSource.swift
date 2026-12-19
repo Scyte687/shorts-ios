@@ -59,9 +59,13 @@ struct ShortDetail: Equatable {
 
 /// El resultado de resolver la reproducción de un ítem: la URL que
 /// AVPlayer puede sonar y, si la fuente lo sabe, el detalle.
+/// `headers` son las cabeceras HTTP que el asset debe mandar
+/// (v0.1.6: el `Authorization: Bearer` de TubeHaus en su HLS);
+/// vacío en las fuentes cuyas URLs ya van firmadas.
 struct ResolvedPlayback {
     let url: URL
     let detail: ShortDetail?
+    var headers: [String: String] = [:]
 }
 
 struct ShortPage {

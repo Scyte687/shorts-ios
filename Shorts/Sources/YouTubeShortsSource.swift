@@ -11,13 +11,22 @@ import Foundation
 ///   suyo saldría de filtrar el feed mixto de inicio. Si TubeHaus
 ///   no está vinculado o falla, el feed cae a ese filtro de
 ///   sousvide y la app sigue funcionando.
-/// - **Ver, comentar, «me gusta», suscribirse y GUARDAR es de
-///   sousvide** (CT 224): su documento de watch trae el HLS
-///   adaptable completo (TubeHaus solo ofrece a un AVPlayer el MP4
-///   progresivo de ≤720p; su ruta buena es DASH, que AVPlayer no
-///   reproduce), los comentarios, el rating persistido, las
-///   suscripciones y la biblioteca de playlists — el guardado es
-///   su lista «Ver más tarde» (`kind == watch_later`).
+/// - **Ver es de TubeHaus (v0.1.6)**: su
+///   `GET /api/p/hls/<id>.m3u8` es un HLS nativo para AVPlayer
+///   (H.264/AAC, 360p–1080p, audio original + doblajes en el
+///   manifiesto maestro) y el servidor resuelve sus segmentos
+///   SABR por dentro, transparente para la app. Medido en el
+///   servidor (2026-12-18): de 60 shorts, sousvide solo
+///   reproduce el 12 % — su youtubei.js devuelve «No playable
+///   direct formats (SABR or DRM)» en el resto — y TubeHaus el
+///   98 % de los mismos vídeos. La escalera de sousvide queda
+///   como RESPALDO por vídeo (peldaños 1+): entre ambos, ~99 %.
+/// - **Comentar, «me gusta», suscribirse y GUARDAR es de
+///   sousvide** (CT 224): su documento de watch trae además el
+///   detalle del espectador (conteos, rating, avatar y @ del
+///   canal), los comentarios, el rating persistido, las
+///   suscripciones y la biblioteca de playlists — el guardado
+///   es su lista «Ver más tarde» (`kind == watch_later`).
 /// - La señal de visionado va a TubeHaus (`/yt/shorts/sig`) para
 ///   que su feed aprenda, igual que hace su reproductor web. Es un
 ///   sistema de recomendación local, no un «me gusta» de YouTube,
@@ -116,10 +125,12 @@ final class YouTubeShortsSource: ShortSource {
     /// si no hay ni red útil ni caché, la resolución devuelve
     /// nil y aquí se cae al RESPALDO de siempre: los ids de
     /// `client.subscriptions()`, propagando su error si eso
-    /// también falla. Ojo al reparto: sousvide sigue siendo la
-    /// cuenta de reproducción, «me gusta», guardar y
-    /// comentarios — la lista propia solo decide QUÉ canales se
-    /// agregan; no se escribe nada en sousvide con ella.
+    /// también falla. Ojo al reparto: la lista propia solo
+    /// decide QUÉ canales se agregan; no se escribe nada en
+    /// sousvide con ella. (La reproducción es de TubeHaus
+    /// desde v0.1.6, con la escalera de sousvide de respaldo;
+    /// sousvide sigue siendo la cuenta de «me gusta», guardar
+    /// y comentarios.)
     private var followingChannelIDs: [String]?
     private var channelCursors: [String: String] = [:]
     private var channelsDone: Set<String> = []
@@ -224,7 +235,7 @@ final class YouTubeShortsSource: ShortSource {
         return ShortPage(items: await markSaved(cards.map(Self.makeItem)), nextCursor: response.nextCursor)
     }
 
-    // MARK: - Reproducción (sousvide, escalera v0.2.1 por intentos)
+    // MARK: - Reproducción (TubeHaus HLS primero; escalera de sousvide de respaldo)
 
     /// Estado de la escalera de un ítem: lo que el documento de
     /// watch (y las re-resoluciones) fueron enseñando.
@@ -237,6 +248,33 @@ final class YouTubeShortsSource: ShortSource {
         var loaded = false
     }
     private var ladders: [String: LadderState] = [:]
+
+    /// La reproducción (v0.1.6): el peldaño 0 es el HLS de
+    /// TubeHaus — una URL por vídeo, con el Bearer del
+    /// emparejamiento como cabecera del asset — y los peldaños
+    /// siguientes son la escalera de sousvide DESPLAZADA (su
+    /// intento 0 es aquí el 1): si TubeHaus falla para un vídeo
+    /// concreto, el pool baja a sousvide antes de enseñar el
+    /// error. Sin vínculo de TubeHaus (sin token), el peldaño 0
+    /// es directamente el 0 de sousvide, como siempre.
+    ///
+    /// El detalle del espectador sigue saliendo del documento
+    /// de watch de sousvide: en el peldaño 0 se pide en MEJOR
+    /// ESFUERZO y sin bloquear — si falla, el short suena
+    /// igual, solo sin conteos hasta que un peldaño de
+    /// sousvide lo resuelva.
+    func resolvePlayback(_ item: ShortItem, attempt: Int) async throws -> ResolvedPlayback {
+        if attempt == 0, let hls = await tubehaus.hlsPlayback(videoID: item.id) {
+            var state = ladders[item.id] ?? LadderState()
+            if !state.loaded, let document = try? await client.watch(id: item.id) {
+                absorb(document, into: &state, baseURL: await client.baseURL)
+                state.loaded = true
+                ladders[item.id] = state
+            }
+            return ResolvedPlayback(url: hls.url, detail: state.detail, headers: hls.headers)
+        }
+        return try await sousvidePlayback(item, attempt: max(0, attempt - 1))
+    }
 
     /// La escalera de sousvide v0.2.1, guiada por el FALLO y
     /// ordenada por la preferencia de formato (ítem 15):
@@ -257,7 +295,7 @@ final class YouTubeShortsSource: ShortSource {
     /// falla AL REPRODUCIR (no solo al resolver): en v0.1.0 se
     /// resolvía una sola URL por adelantado y un fallo transitorio
     /// (firma caducada, red) condenaba el ítem toda la sesión.
-    func resolvePlayback(_ item: ShortItem, attempt: Int) async throws -> ResolvedPlayback {
+    private func sousvidePlayback(_ item: ShortItem, attempt: Int) async throws -> ResolvedPlayback {
         let preference = PlaybackPreferences.formatPreference
         var state = ladders[item.id] ?? LadderState()
         if !state.loaded {

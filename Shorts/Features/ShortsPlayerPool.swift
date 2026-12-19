@@ -61,6 +61,10 @@ final class ShortsPlayerPool: ObservableObject {
     /// la misma soltada se traga (sería la pausa que nadie pidió).
     private var suppressTapUntil: Date?
     private var manifestAudio: [String: ManifestAudio] = [:]
+    /// Cabeceras HTTP del asset por ítem (v0.1.6: el Bearer de
+    /// TubeHaus): viajan en las opciones del AVURLAsset y en la
+    /// lectura del manifiesto para el audio original.
+    private var playbackHeaders: [String: [String: String]] = [:]
     private var observations: [String: [NSKeyValueObservation]] = [:]
     private var timeObservers: [String: Any] = [:]
     private var notificationObservers: [String: [NSObjectProtocol]] = [:]
@@ -174,6 +178,7 @@ final class ShortsPlayerPool: ObservableObject {
         playerItems[id] = nil
         readyIDs.remove(id)
         manifestAudio[id] = nil
+        playbackHeaders[id] = nil
     }
 
     // MARK: - Resolución e instalación (escalera por intentos)
@@ -191,7 +196,7 @@ final class ShortsPlayerPool: ObservableObject {
                 if let detail = resolved.detail {
                     self.onDetail?(item.id, detail)
                 }
-                self.install(id: item.id, url: resolved.url)
+                self.install(id: item.id, url: resolved.url, headers: resolved.headers)
             } catch {
                 self.resolving.remove(item.id)
                 if error.isCancellation { return }
@@ -229,8 +234,15 @@ final class ShortsPlayerPool: ObservableObject {
         }
     }
 
-    private func install(id: String, url: URL) {
-        let playerItem = AVPlayerItem(url: url)
+    private func install(id: String, url: URL, headers: [String: String]) {
+        // Las cabeceras del asset (v0.1.6: el Bearer de
+        // TubeHaus) viajan en las opciones del AVURLAsset:
+        // AVPlayer las manda al pedir la lista y cada segmento.
+        let asset = headers.isEmpty
+            ? AVURLAsset(url: url)
+            : AVURLAsset(url: url, options: [AVURLAssetHTTPHeaderFieldsKey: headers])
+        playbackHeaders[id] = headers
+        let playerItem = AVPlayerItem(asset: asset)
         // Ítem 10/15: sin tope salvo en «compatible», que capa a
         // 1080 en el lado corto (los shorts son verticales:
         // 1080×1920), como manda la preferencia portada de
@@ -491,9 +503,13 @@ final class ShortsPlayerPool: ObservableObject {
     /// rango: si la URL no es una lista HLS, se descarta sin bajar
     /// el video) y extrae idioma original y doblajes.
     private func fetchManifestAudio(url: URL, id: String) {
+        let headers = playbackHeaders[id] ?? [:]
         Task { [weak self] in
             var request = URLRequest(url: url)
             request.timeoutInterval = 10
+            for (field, value) in headers {
+                request.setValue(value, forHTTPHeaderField: field)
+            }
             request.setValue("bytes=0-65535", forHTTPHeaderField: "Range")
             guard let (data, _) = try? await URLSession.shared.data(for: request),
                   let text = String(data: data, encoding: .utf8),
