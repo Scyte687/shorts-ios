@@ -112,6 +112,10 @@ struct BridgeMedia: Decodable {
 struct BridgeFeedResponse: Decodable {
     let items: [BridgeMedia]
     let nextCursor: String?
+    /// El puente cortó la recolección porque Meta está frenando
+    /// (presupuesto de punta a punta): la página puede venir
+    /// vacía o parcial SIN que el feed esté agotado.
+    let throttled: Bool?
 }
 
 struct BridgeComment: Decodable {

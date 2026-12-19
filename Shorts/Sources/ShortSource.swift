@@ -63,6 +63,10 @@ struct ResolvedPlayback {
 struct ShortPage {
     var items: [ShortItem]
     var nextCursor: String?
+    /// La fuente no pudo completar la página porque el upstream
+    /// la frenó (hoy solo el puente de Instagram lo declara): un
+    /// vacío FRENADO no es «sin contenido» y jamás agota el feed.
+    var throttled: Bool = false
 }
 
 struct ShortComment: Identifiable, Equatable {

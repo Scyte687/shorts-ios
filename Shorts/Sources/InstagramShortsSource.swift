@@ -75,7 +75,11 @@ final class InstagramShortsSource: ShortSource {
     private func page(scope: String, cursor: String?) async throws -> ShortPage {
         do {
             let response = try await bridge.feed(scope: scope, cursor: cursor)
-            return ShortPage(items: await markSaved(response.items.map(Self.makeItem)), nextCursor: response.nextCursor)
+            return ShortPage(
+                items: await markSaved(response.items.map(Self.makeItem)),
+                nextCursor: response.nextCursor,
+                throttled: response.throttled ?? false
+            )
         } catch let error as BridgeError {
             throw ShortSourceError.message(error.userMessage)
         }
@@ -143,7 +147,7 @@ final class InstagramShortsSource: ShortSource {
                 item.isSaved = true
                 return item
             }
-            return ShortPage(items: items, nextCursor: response.nextCursor)
+            return ShortPage(items: items, nextCursor: response.nextCursor, throttled: response.throttled ?? false)
         } catch let error as BridgeError {
             throw ShortSourceError.message(error.userMessage)
         }

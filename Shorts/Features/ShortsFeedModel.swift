@@ -25,6 +25,10 @@ final class ShortsFeedModel: ObservableObject {
     @Published private(set) var isLoadingMore = false
     @Published private(set) var availability: SourceAvailability = .ready
     @Published var errorMessage: String?
+    /// La lista quedó vacía porque la fuente fue FRENADA, no
+    /// porque no haya contenido (P1-5 de v0.1.2): el estado vacío
+    /// enseña otro mensaje y Recargar reintenta de verdad.
+    @Published private(set) var emptyIsThrottled = false
     /// Modo de encaje por ítem cuando Enrique lo cambia en el riel;
     /// si no hay entrada manda el ajuste por defecto.
     @Published private(set) var fillOverrides: [String: FillMode] = [:]
@@ -55,6 +59,7 @@ final class ShortsFeedModel: ObservableObject {
         availability = await source.availability()
         guard availability.isReady else {
             items = []
+            emptyIsThrottled = false
             return
         }
         isLoading = true
@@ -66,7 +71,11 @@ final class ShortsFeedModel: ObservableObject {
             let page = try await fetchPage(cursor: nil)
             items = Self.dedup(page.items)
             cursor = page.nextCursor
-            if page.items.isEmpty { exhausted = true }
+            // Un vacío FRENADO no agota nada ni es «no hay
+            // shorts»: se marca para que la vista lo diga tal
+            // cual y Recargar reintente esta misma página.
+            emptyIsThrottled = page.items.isEmpty && page.throttled
+            if page.items.isEmpty && !page.throttled { exhausted = true }
         } catch {
             errorMessage = Self.message(for: error)
         }
@@ -104,7 +113,13 @@ final class ShortsFeedModel: ObservableObject {
             let known = Set(items.map(\.id))
             let fresh = page.items.filter { !known.contains($0.id) }
             items.append(contentsOf: fresh)
-            if page.nextCursor == nil && fresh.isEmpty {
+            if page.throttled {
+                // Página cortada por freno del upstream: no
+                // cuenta como remuestreo vacío ni agota el feed
+                // aunque no trajera cursor — el cursor ya quedó
+                // apuntando a la página por reintentar.
+                if !fresh.isEmpty { emptyAppends = 0 }
+            } else if page.nextCursor == nil && fresh.isEmpty {
                 emptyAppends += 1
                 // El feed de inicio no pagina (remuestrea): dos
                 // remuestreos sin nada nuevo = se acabó por ahora.

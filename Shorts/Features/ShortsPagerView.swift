@@ -163,6 +163,21 @@ struct ShortsPagerView: View {
         } else if model.items.isEmpty {
             if model.isLoading {
                 ProgressView().tint(.white)
+            } else if model.emptyIsThrottled {
+                // P1-5: vacío por FRENO de Meta, no «sin
+                // contenido»: se dice tal cual y Recargar
+                // reintenta la misma página (el modelo no marcó
+                // agotado).
+                VStack(spacing: 12) {
+                    Image(systemName: "hourglass")
+                        .font(.system(size: 32))
+                    Text("Instagram está tardando mucho en responder: Meta está frenando el feed ahora mismo. No es que no haya reels.")
+                        .multilineTextAlignment(.center)
+                    Button("Recargar") { Task { await model.reload() } }
+                        .buttonStyle(.bordered)
+                }
+                .foregroundStyle(.white)
+                .padding(32)
             } else {
                 VStack(spacing: 12) {
                     Image(systemName: "play.slash")
