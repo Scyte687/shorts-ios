@@ -1,11 +1,10 @@
 import Foundation
 
-/// Un video corto tal como lo ve la interfaz, venga de la fuente que
-/// venga. La interfaz NO conoce sousvide ni Instagram: conoce esta
-/// forma y el protocolo `ShortSource`.
+/// Un video corto tal como lo ve la interfaz. La interfaz NO
+/// conoce sousvide: conoce esta forma y el protocolo
+/// `ShortSource`.
 struct ShortItem: Identifiable, Equatable {
-    /// Id dentro de la fuente: el videoId de YouTube o el media_id de
-    /// Instagram. La identidad completa es (fuente, id).
+    /// Id dentro de la fuente: el videoId de YouTube.
     let id: String
     var title: String
     var channelID: String?
@@ -16,23 +15,22 @@ struct ShortItem: Identifiable, Equatable {
     var likeCount: Int?
     var commentCount: Int?
     var liked: Bool = false
-    /// Guardado en la lista de la fuente (Instagram: sus guardados
-    /// de verdad vía el puente; YouTube: la lista «Ver más tarde»
-    /// de sousvide). Lo marcan las fuentes al construir la página.
+    /// Guardado en la lista de la fuente (YouTube: la lista
+    /// «Ver más tarde» de sousvide). Lo marca la fuente al
+    /// construir la página.
     var isSaved: Bool = false
     /// Cuándo se publicó, si la fuente lo dice: ordena el
     /// «Siguiendo» agregado de YouTube (mezcla de canales).
     var publishedAt: Date?
-    /// nil = la fuente no lo dice para este ítem (en Instagram el
-    /// timeline no trae el estado de seguimiento por ítem).
+    /// nil = la fuente no lo dice para este ítem.
     var following: Bool?
     var duration: Double?
     /// Palabras del ítem para la señal de gustos de TubeHaus (sus
     /// `tags`); vacío cuando la fuente no las trae.
     var keywords: [String] = []
-    /// URL de reproducción directa si la fuente la trae en el feed
-    /// (Instagram: el MP4 de su CDN). En YouTube es nil y la URL se
-    /// resuelve contra el documento de watch al acercarse el ítem.
+    /// URL de reproducción directa si la fuente la trae en el
+    /// feed. En YouTube es nil y la URL se resuelve contra el
+    /// documento de watch al acercarse el ítem.
     var directVideoURL: URL?
     var shareURL: URL?
 
@@ -71,17 +69,13 @@ struct ResolvedPlayback {
     /// rendición más alta que ofrezca el manifiesto maestro y
     /// el pico de bitrate sin límite. Lo marcan SOLO las rutas
     /// HLS de YouTube (TubeHaus y el respaldo HLS de sousvide);
-    /// el progresivo y las demás fuentes quedan como estaban.
+    /// el progresivo queda como estaba.
     var forceMaximumQuality: Bool = false
 }
 
 struct ShortPage {
     var items: [ShortItem]
     var nextCursor: String?
-    /// La fuente no pudo completar la página porque el upstream
-    /// la frenó (hoy solo el puente de Instagram lo declara): un
-    /// vacío FRENADO no es «sin contenido» y jamás agota el feed.
-    var throttled: Bool = false
 }
 
 struct ShortComment: Identifiable, Equatable {
@@ -127,12 +121,11 @@ enum ShortSourceError: Error {
     }
 }
 
-/// Una fuente de shorts. Dos implementaciones: YouTube vía la
-/// instancia de sousvide e Instagram vía el puente del CT 225.
-/// Cada método mapea SOLO a endpoints que existen de verdad en su
-/// backend; lo que no existe no se declara (p. ej. publicar
-/// comentarios en YouTube: `canPostComments` es false y la interfaz
-/// ni enseña la caja).
+/// Una fuente de shorts. La implementación es YouTube, vía
+/// TubeHaus y la instancia de sousvide. Cada método mapea SOLO a
+/// endpoints que existen de verdad en su backend; lo que no
+/// existe no se declara (p. ej. publicar comentarios en YouTube:
+/// `canPostComments` es false y la interfaz ni enseña la caja).
 protocol ShortSource: AnyObject {
     var id: String { get }
     var displayName: String { get }
@@ -145,10 +138,8 @@ protocol ShortSource: AnyObject {
     /// La página «Siguiendo» de la fuente.
     func followingPage(cursor: String?) async throws -> ShortPage
     /// «Para ti» en recarga MANUAL: `fresh` le dice a la fuente
-    /// que no sirva cachés (el puente de Instagram honra
-    /// `fresh=1` saltándose su SWR, v0.1.4 P0-5). La
-    /// implementación por defecto lo ignora y sirve la página
-    /// normal: solo Instagram tiene caché que saltar.
+    /// que no sirva cachés (v0.1.4 P0-5). La implementación por
+    /// defecto lo ignora y sirve la página normal.
     func feedPage(cursor: String?, fresh: Bool) async throws -> ShortPage
     /// «Siguiendo» en recarga manual; lo mismo que el anterior.
     func followingPage(cursor: String?, fresh: Bool) async throws -> ShortPage
@@ -160,8 +151,8 @@ protocol ShortSource: AnyObject {
     /// cuando una URL falla AL reproducir, no solo al resolver:
     /// un fallo transitorio ya no condena el ítem en la sesión.
     func resolvePlayback(_ item: ShortItem, attempt: Int) async throws -> ResolvedPlayback
-    /// Marca el ítem como visto en la fuente (historial de YouTube /
-    /// «seen» de Instagram). Silencioso: nunca bloquea ni avisa.
+    /// Marca el ítem como visto en la fuente (historial de
+    /// YouTube). Silencioso: nunca bloquea ni avisa.
     func markSeen(_ item: ShortItem) async
     /// Reporte de visionado al dejar el ítem: segundos vistos y si
     /// quedó con «me gusta». Lo usa la fuente cuyo feed aprende de
@@ -183,16 +174,15 @@ protocol ShortSource: AnyObject {
     /// Solo se llama si `canPostComments` es true.
     func postComment(_ item: ShortItem, text: String) async throws -> ShortComment
     /// Guarda (o quita) el ítem en la lista de guardados REAL de
-    /// la fuente: Instagram lo guarda en la cuenta vía el puente
-    /// (`media_save`); YouTube lo añade a «Ver más tarde» de
-    /// sousvide (su biblioteca de playlists).
+    /// la fuente: YouTube lo añade a «Ver más tarde» de sousvide
+    /// (su biblioteca de playlists).
     func setSaved(_ item: ShortItem, saved: Bool) async throws
     /// La página de guardados de la fuente, ya como ítems.
     func savedPage(cursor: String?) async throws -> ShortPage
     /// La mejor URL de archivo progresivo descargable del ítem, o
     /// nil si solo existe como HLS adaptable (que no se puede
-    /// guardar como archivo normal en Fotos). Instagram: el MP4
-    /// del feed. YouTube: el progresivo del documento de watch.
+    /// guardar como archivo normal en Fotos). YouTube: el
+    /// progresivo del documento de watch.
     func progressiveDownloadURL(_ item: ShortItem) async throws -> URL?
 }
 

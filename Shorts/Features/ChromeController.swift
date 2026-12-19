@@ -30,7 +30,7 @@ import Foundation
 /// reproductor pasa por `.paused` un instante (actionAtItemEnd
 /// = .pause + el observador que busca el cero y re-play), y el
 /// `setPlaying(false)` viejo re-enseñaba el cromo AL INSTANTE:
-/// con reels de 7-20 s, el cromo volvía solo en cada vuelta.
+/// con shorts de 7-20 s, el cromo volvía solo en cada vuelta.
 /// Ahora la pausa se confirma con una gracia de 0,7 s: un
 /// parpadeo de transporte no re-enseña nada, y una pausa de
 /// verdad enseña el cromo en menos de un segundo.

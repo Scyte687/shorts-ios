@@ -1,21 +1,16 @@
 import SwiftUI
 
 /// La raíz: sesión de sousvide primero (sin ella no hay fuente de
-/// YouTube) y, dentro, las pestañas. El selector de fuente es una
-/// cabecera FIJA sobre todo el TabView (ítem 6): dos burbujas solo
-/// con el logo de cada plataforma (ítem 11), pegadas al borde
-/// físico superior (área segura ignorada, v0.1.2 P1-4) y visibles
-/// en todas las pestañas. Todo el
-/// cromo — selector y barra de pestañas — se auto-oculta tras
-/// ~3 s de reproducción (ítem 12, ver `ChromeController`).
+/// YouTube) y, dentro, las pestañas. Desde v0.1.10 la única fuente
+/// es YouTube. Todo el cromo — la barra de pestañas — se
+/// auto-oculta tras ~3 s de reproducción (ítem 12, ver
+/// `ChromeController`), y el toast de descargas se enseña aquí.
 struct RootView: View {
     @EnvironmentObject private var session: SessionStore
 
     @State private var youtube: YouTubeShortsSource?
-    @State private var instagram = InstagramShortsSource()
     @StateObject private var chrome = ChromeController()
     @StateObject private var downloads = DownloadCenter()
-    @AppStorage("activeSourceID") private var activeSourceID = "youtube"
     @State private var selectedTab = 0
 
     var body: some View {
@@ -44,10 +39,8 @@ struct RootView: View {
         }
     }
 
-    private var activeIsYouTube: Bool { activeSourceID != "instagram" }
-
     private func main(youtube: YouTubeShortsSource) -> some View {
-        let source: ShortSource = activeIsYouTube ? youtube : instagram
+        let source: ShortSource = youtube
         return ZStack(alignment: .top) {
             TabView(selection: $selectedTab) {
                 PagerHostView(source: source, mode: .feed)
@@ -60,11 +53,9 @@ struct RootView: View {
                     .tabItem { Label("Siguiendo", systemImage: "person.2.fill") }
                     .tag(1)
 
-                if activeIsYouTube {
-                    SearchShortsView(source: youtube)
-                        .tabItem { Label("Buscar", systemImage: "magnifyingglass") }
-                        .tag(2)
-                }
+                SearchShortsView(source: youtube)
+                    .tabItem { Label("Buscar", systemImage: "magnifyingglass") }
+                    .tag(2)
 
                 SavedShortsView(source: source)
                     .id(source.id + ".saved")
@@ -85,18 +76,6 @@ struct RootView: View {
                 chrome.setPagerContext(tab == 0 || tab == 1)
             }
 
-            sourcePicker
-                // P1-4 (v0.1.2): pegado al borde FÍSICO superior.
-                // Sin esto, el ZStack lo coloca dentro del área
-                // segura y «flota» bajo la hora con un hueco
-                // grande; con el área segura superior ignorada y
-                // un padding fijo pequeño queda arriba del todo,
-                // en todas las pestañas.
-                .ignoresSafeArea(edges: .top)
-                .opacity(chrome.visible ? 1 : 0)
-                .allowsHitTesting(chrome.visible)
-                .animation(.easeInOut(duration: 0.25), value: chrome.visible)
-
             if let toast = downloads.toast {
                 VStack {
                     Spacer()
@@ -114,33 +93,5 @@ struct RootView: View {
         }
         .environmentObject(chrome)
         .environmentObject(downloads)
-    }
-
-    // MARK: - Selector de fuente (solo logos, ítem 11)
-
-    private var sourcePicker: some View {
-        HStack(spacing: 4) {
-            sourceChip(id: "youtube", icon: "play.rectangle.fill")
-            sourceChip(id: "instagram", icon: "camera.fill")
-        }
-        .padding(4)
-        .background(.ultraThinMaterial, in: Capsule())
-        // Desde el borde físico (el área segura superior se
-        // ignora en el sitio donde se coloca): fijo y pequeño.
-        .padding(.top, 12)
-    }
-
-    private func sourceChip(id: String, icon: String) -> some View {
-        let isActive = activeSourceID == id
-        return Button {
-            activeSourceID = id
-        } label: {
-            Image(systemName: icon)
-                .font(.system(size: 16, weight: .bold))
-                .foregroundStyle(isActive ? .black : .white)
-                .frame(width: 38, height: 30)
-                .background(isActive ? Color.white : Color.clear, in: Capsule())
-        }
-        .accessibilityLabel(id == "youtube" ? "YouTube" : "Instagram")
     }
 }

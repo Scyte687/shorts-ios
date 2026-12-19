@@ -2,8 +2,7 @@ import SwiftUI
 
 /// Inicio de sesión contra la instancia de sousvide: es la cuenta
 /// que sostiene la reproducción, los comentarios, los «me gusta» y
-/// las suscripciones de la fuente de YouTube. Instagram no entra
-/// por aquí (su sesión vive en el puente).
+/// las suscripciones de la fuente de YouTube.
 struct LoginView: View {
     @EnvironmentObject private var session: SessionStore
 
@@ -22,7 +21,7 @@ struct LoginView: View {
                         .font(.system(size: 44))
                     Text("Shorts")
                         .font(.largeTitle.weight(.bold))
-                    Text("Tus shorts a pantalla completa: el feed de TubeHaus, el video de sousvide y los Reels de tu puente.")
+                    Text("Tus shorts a pantalla completa: el feed de TubeHaus y el video de sousvide.")
                         .multilineTextAlignment(.center)
                         .foregroundStyle(.secondary)
                 }

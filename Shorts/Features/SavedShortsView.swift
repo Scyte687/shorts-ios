@@ -1,8 +1,7 @@
 import SwiftUI
 
 /// La pestaña Guardados (ítem 13): la lista de guardados de la
-/// fuente activa — en Instagram, los guardados de su cuenta vía
-/// el puente; en YouTube, su «Ver más tarde» de sousvide — como
+/// fuente — en YouTube, su «Ver más tarde» de sousvide — como
 /// rejilla de miniaturas. Al tocar una, se abre en el mismo pager
 /// de siempre empezando por ella; el botón de marcador del riel
 /// la quita de la lista desde dentro.

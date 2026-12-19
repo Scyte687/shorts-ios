@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Buscar shorts (v0.1.9 — presentación nueva, patrón
-/// Instagram): los resultados YA NO se reproducen solos. La
+/// Buscar shorts (v0.1.9 — presentación nueva): los resultados
+/// YA NO se reproducen solos. La
 /// búsqueda enseña una CUADRÍCULA de miniaturas — portada,
 /// título y autor en cada celda — y Enrique toca la que quiere
 /// ver: entonces se abre el pager vertical de siempre
@@ -18,9 +18,7 @@ import SwiftUI
 /// cargado y pide la siguiente página al acercarse al final.
 /// Estados en español: sin resultados, error de carga con
 /// Recargar y — ante el límite transitorio de YouTube sobre
-/// sousvide — su mensaje claro con reintento. Solo existe
-/// para YouTube: el puente de Instagram no ofrece búsqueda y
-/// la pestaña se oculta con esa fuente activa.
+/// sousvide — su mensaje claro con reintento.
 struct SearchShortsView: View {
     let source: YouTubeShortsSource
 

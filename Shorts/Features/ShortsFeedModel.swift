@@ -38,10 +38,6 @@ final class ShortsFeedModel: ObservableObject {
         let id = UUID()
         let text: String
     }
-    /// La lista quedó vacía porque la fuente fue FRENADA, no
-    /// porque no haya contenido (P1-5 de v0.1.2): el estado vacío
-    /// enseña otro mensaje y Recargar reintenta de verdad.
-    @Published private(set) var emptyIsThrottled = false
     /// Modo de encaje por ítem cuando Enrique lo cambia en el riel;
     /// si no hay entrada manda el ajuste por defecto.
     @Published private(set) var fillOverrides: [String: FillMode] = [:]
@@ -55,7 +51,7 @@ final class ShortsFeedModel: ObservableObject {
     /// esperar a que Enrique deslice hasta el final de una
     /// lista famélica (con 1-3 ítems ni hay scroll que lo
     /// dispare). La auto-continuación está acotada: unas pocas
-    /// páginas por carga, y un vacío frenado la corta.
+    /// páginas por carga.
     private static let bufferMinimum = 6
     private static let maxAutoPages = 3
 
@@ -82,7 +78,6 @@ final class ShortsFeedModel: ObservableObject {
         availability = await source.availability()
         guard availability.isReady else {
             items = []
-            emptyIsThrottled = false
             loadErrorMessage = nil
             return
         }
@@ -94,32 +89,24 @@ final class ShortsFeedModel: ObservableObject {
         emptyAppends = 0
         do {
             // Recarga = gesto manual (o la primera carga):
-            // fresh — el puente no sirve su caché SWR (P0-5).
+            // fresh (P0-5).
             let page = try await fetchPage(cursor: nil, fresh: true)
             items = Self.dedup(page.items)
             cursor = page.nextCursor
-            // Un vacío FRENADO no agota nada ni es «no hay
-            // shorts»: se marca para que la vista lo diga tal
-            // cual y Recargar reintente esta misma página.
-            emptyIsThrottled = page.items.isEmpty && page.throttled
-            if page.items.isEmpty && !page.throttled { exhausted = true }
+            if page.items.isEmpty { exhausted = true }
+            // En «Para ti» un nextCursor nil NO agota: TubeHaus
+            // remuestrea. En Siguiendo, Buscar y Guardados sí.
             if page.nextCursor == nil && !page.items.isEmpty
-                && (mode != .feed || source.id == "instagram") {
+                && mode != .feed {
                 exhausted = true
             }
             // P0-4: si la primera página salió famélica y hay
             // cursor, se sigue pidiendo hasta juntar el búfer.
-            // Salvo vacío FRENADO: ahí Meta está diciendo
-            // «espera» y la auto-continuación sería martillar;
-            // el reintento es el Recargar de Enrique.
-            if !(page.items.isEmpty && page.throttled) {
-                await pumpBuffer()
-            }
-            if !items.isEmpty { emptyIsThrottled = false }
+            await pumpBuffer()
         } catch {
-            // Frente C: un fallo de carga (timeout del puente
-            // incluido) va al estado vacío en línea si no hay
-            // nada que enseñar; con ítems en pantalla ni eso.
+            // Frente C: un fallo de carga va al estado vacío en
+            // línea si no hay nada que enseñar; con ítems en
+            // pantalla ni eso.
             if items.isEmpty {
                 loadErrorMessage = Self.message(for: error)
             }
@@ -143,8 +130,8 @@ final class ShortsFeedModel: ObservableObject {
             errorMessage = nil
         } catch {
             // Frente C: refrescar con ítems en pantalla es fondo;
-            // un fallo (lentitud del puente incluida) se traga en
-            // silencio. Sin modal, sin estado: la lista sigue.
+            // un fallo se traga en silencio. Sin modal, sin
+            // estado: la lista sigue.
         }
     }
 
@@ -162,9 +149,10 @@ final class ShortsFeedModel: ObservableObject {
             // siguiente deslizamiento: se sigue hasta el búfer.
             await pumpBuffer()
         } catch {
-            // Frente C: paginar es fondo. Si el puente va lento,
-            // la página simplemente no llega y el siguiente
-            // asentamiento lo reintenta; nada de alertas.
+            // Frente C: paginar es fondo. Si el servidor va
+            // lento, la página simplemente no llega y el
+            // siguiente asentamiento lo reintenta; nada de
+            // alertas.
         }
     }
 
@@ -177,22 +165,15 @@ final class ShortsFeedModel: ObservableObject {
         let known = Set(items.map(\.id))
         let fresh = page.items.filter { !known.contains($0.id) }
         items.append(contentsOf: fresh)
-        if page.throttled {
-            // Página cortada por freno del upstream: no
-            // cuenta como remuestreo vacío ni agota el feed
-            // aunque no trajera cursor — el cursor ya quedó
-            // apuntando a la página por reintentar.
-            if !fresh.isEmpty { emptyAppends = 0 }
-        } else if page.nextCursor == nil && fresh.isEmpty {
+        if page.nextCursor == nil && fresh.isEmpty {
             emptyAppends += 1
             // El feed de inicio no pagina (remuestrea): dos
             // remuestreos sin nada nuevo = se acabó por ahora.
             if emptyAppends >= 2 { exhausted = true }
-        } else if page.nextCursor == nil && (mode != .feed || source.id == "instagram") {
+        } else if page.nextCursor == nil && mode != .feed {
             // Sin cursor no hay más página: en «Siguiendo»,
-            // Buscar y Guardados siempre, y en el «Para ti»
-            // de Instagram también (su cursor es el max_id de
-            // Meta: nil = upstream agotado de verdad).
+            // Buscar y Guardados siempre. En «Para ti» un
+            // nextCursor nil no agota (TubeHaus remuestrea).
             exhausted = true
         }
         if !fresh.isEmpty { emptyAppends = 0 }
@@ -202,9 +183,8 @@ final class ShortsFeedModel: ObservableObject {
     /// La auto-continuación de P0-4: mientras la lista quede
     /// por debajo del búfer mínimo y haya cadena viva, pide la
     /// siguiente página ENSEGUIDA. Acotada a `maxAutoPages` por
-    /// carga y cortada por un vacío frenado (Meta diciendo
-    /// «espera»: nada de martillar) o por un error (fondo: se
-    /// traga, como el loadMore de siempre).
+    /// carga y cortada por un error (fondo: se traga, como el
+    /// loadMore de siempre).
     private func pumpBuffer() async {
         var auto = 0
         while items.count < Self.bufferMinimum,
@@ -212,8 +192,7 @@ final class ShortsFeedModel: ObservableObject {
             auto += 1
             do {
                 let page = try await fetchPage(cursor: cursor, fresh: false)
-                let added = absorb(page)
-                if added == 0 && page.throttled { break }
+                absorb(page)
             } catch {
                 break
             }
@@ -264,7 +243,7 @@ final class ShortsFeedModel: ObservableObject {
     /// El conteo de comentarios del ítem que se hace actual
     /// (frente E): si el feed no lo trajo y la resolución tampoco
     /// lo aprendió, se pide UNA vez por ítem a la fuente (que lo
-    /// cachea). Instagram lo trae en el feed y ni entra aquí.
+    /// cachea).
     private var commentCountRequested: Set<String> = []
 
     func ensureCommentCount(_ item: ShortItem) {
@@ -290,9 +269,8 @@ final class ShortsFeedModel: ObservableObject {
 
     // MARK: - Aprendizaje local (v0.1.9)
 
-    /// Las señales de afinidad SOLO se registran para YouTube:
-    /// Instagram no aprende ni se reordena (su fuente queda
-    /// intacta). Todo queda en el dispositivo (`AffinityStore`).
+    /// Las señales de afinidad se registran solo en el
+    /// dispositivo (`AffinityStore`).
     private var learnsAffinity: Bool { source.id == "youtube" }
 
     private func recordAffinity(_ item: ShortItem, delta: Double) {
@@ -439,8 +417,6 @@ final class ShortsFeedModel: ObservableObject {
         case let error as ShortSourceError:
             return error.userMessage
         case let error as SousVideError:
-            return error.userMessage
-        case let error as BridgeError:
             return error.userMessage
         default:
             // P1 (v0.1.4): el defecto jamás es el texto crudo

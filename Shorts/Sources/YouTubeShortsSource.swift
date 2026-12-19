@@ -137,8 +137,8 @@ final class YouTubeShortsSource: ShortSource {
     ///
     /// **La lista de canales (v0.1.5):** ya no sale por defecto
     /// de las suscripciones de sousvide, sino de la lista PROPIA
-    /// de la casa — el cruce cuentas de Instagram → canales de
-    /// YouTube, puntuado y servido como JSON estático por el
+    /// de la casa — los canales de YouTube que Enrique sigue
+    /// de verdad, puntuado y servido como JSON estático por el
     /// servidor (`shortsdata.myhosts.work`, ver
     /// `ChannelListClient`). Esa lista manda porque refleja a
     /// quién sigue Enrique de verdad en su consumo de cortos,

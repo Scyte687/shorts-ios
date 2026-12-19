@@ -3,9 +3,8 @@ import Photos
 import UIKit
 
 /// Descargas a Fotos (ítem 14): baja el archivo progresivo del
-/// ítem (Instagram: el MP4 de su CDN, ya en la mejor rendición que
-/// sirve el puente; YouTube: el progresivo del documento de watch
-/// de sousvide) y lo añade a la biblioteca de Fotos con el permiso
+/// ítem (YouTube: el progresivo del documento de watch de
+/// sousvide) y lo añade a la biblioteca de Fotos con el permiso
 /// de «solo añadir». Lo que solo existe como HLS adaptable NO se
 /// puede guardar como archivo normal — `AVAssetDownloadTask` solo
 /// crea activos protegidos para la propia app — así que la fuente

@@ -6,8 +6,7 @@ import Foundation
 /// de lo que Enrique hace en la app (me gusta, guardar, cuánto
 /// ve, qué salta) y alimentan dos cosas: la mezcla del
 /// «Siguiendo» y el reorden del «Para ti», ambos en
-/// `YouTubeShortsSource`. Instagram NO registra señales ni usa
-/// esta afinidad: su fuente queda intacta.
+/// `YouTubeShortsSource`.
 ///
 /// Modelo:
 /// - Cada canal y cada tema guarda un valor crudo en

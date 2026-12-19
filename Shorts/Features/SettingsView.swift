@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Ajustes: el encaje por defecto, el vínculo con TubeHaus (el
-/// feed de Shorts), el puente de Instagram y la cuenta de sousvide.
+/// feed de Shorts) y la cuenta de sousvide.
 struct SettingsView: View {
     @EnvironmentObject private var session: SessionStore
     @AppStorage("fillModeDefault") private var fillModeDefaultRaw = FillMode.fill.rawValue
@@ -67,8 +67,6 @@ struct SettingsView: View {
 
                 TubeHausPairingSection()
 
-                BridgeSection()
-
                 Section("Cuenta de sousvide") {
                     LabeledContent("Instancia", value: session.instanceURLString)
                     if let user = session.user {
@@ -84,7 +82,7 @@ struct SettingsView: View {
                         "Versión",
                         value: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—")
                     )
-                    Text("Shorts se alimenta de tus servidores: el feed sale de TubeHaus, la reproducción y los comentarios de sousvide, y los Reels del puente de Instagram de tu cuenta secundaria.")
+                    Text("Shorts se alimenta de tus servidores: el feed sale de TubeHaus, y la reproducción y los comentarios de sousvide.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -232,121 +230,6 @@ private struct TubeHausPairingSection: View {
             pendingCode = nil
             pendingPath = nil
             statusText = "Se acabó la espera sin aprobación. Vuelve a intentarlo."
-        }
-    }
-}
-
-/// El puente de Instagram: su URL y su token, y la comprobación de
-/// su estado. El login NO vive aquí: se hace con el formulario de
-/// un solo uso en el propio CT del puente.
-///
-/// Persistencia (v0.1.3, frente B): la fuente de verdad es el
-/// almacén (`BridgeSettings`: URL en UserDefaults, token en el
-/// Keychain) y los campos se RELEEN de ahí en cada aparición.
-/// Antes eran dos `@State` fotografiados una vez al crear la
-/// vista: el selector de fuente cambia el conjunto de pestañas
-/// (Buscar solo existe en YouTube) y la sección podía renacer con
-/// la foto vieja — el campo del token salía VACÍO aunque el token
-/// siguiera guardado — y el guardado escribía lo que hubiera en
-/// el campo, con el setter tratando el vacío como «borrar el
-/// token»: un toque en «Guardar y comprobar» con el campo vacío
-/// BORRABA un token bueno, y al volver a Instagram la fuente caía
-/// por no autorizado. Ahora: campo vacío al guardar = «dejar el
-/// token guardado como está», y borrar el token es un botón
-/// explícito aparte.
-private struct BridgeSection: View {
-    @State private var urlText: String = BridgeSettings.baseURLString
-    @State private var tokenText: String = ""
-    @State private var hasStoredToken = !BridgeSettings.token.isEmpty
-    @State private var statusText: String?
-    @State private var isChecking = false
-
-    var body: some View {
-        Section {
-            TextField("URL del puente", text: $urlText)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .keyboardType(.URL)
-            SecureField(
-                hasStoredToken ? "Token del puente (guardado)" : "Token del puente",
-                text: $tokenText
-            )
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            Button {
-                BridgeSettings.baseURLString = urlText
-                // Campo vacío = conservar el token guardado;
-                // jamás se escribe un vacío encima.
-                if !tokenText.isEmpty {
-                    BridgeSettings.token = tokenText
-                }
-                reloadFields()
-                Task { await check() }
-            } label: {
-                HStack {
-                    Text("Guardar y comprobar")
-                    if isChecking { ProgressView() }
-                }
-            }
-            .disabled(isChecking)
-            if hasStoredToken {
-                HStack {
-                    Label("Token guardado", systemImage: "checkmark.circle.fill")
-                        .font(.footnote)
-                        .foregroundStyle(.green)
-                    Spacer()
-                    Button("Borrar token", role: .destructive) {
-                        BridgeSettings.token = ""
-                        reloadFields()
-                    }
-                    .font(.footnote)
-                }
-            }
-            if let statusText {
-                Text(statusText)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-        } header: {
-            Text("Instagram (puente)")
-        } footer: {
-            Text("El puente vive en su propio CT (igbridge, 10.5.6.239) con la sesión de tu cuenta secundaria. El inicio de sesión se hace con su formulario web de un solo uso, no desde la app.\n\nLa URL y el token se guardan una vez y quedan: sobreviven a los cambios de fuente y a los reinicios. Deja el campo del token vacío para conservar el guardado; solo se reemplaza si escribes uno nuevo.")
-        }
-        .onAppear { reloadFields() }
-    }
-
-    /// Los campos se releen del almacén en cada aparición: lo que
-    /// se ve es lo que hay guardado, no una foto vieja. El token
-    /// se enseña enmascarado por el propio SecureField.
-    private func reloadFields() {
-        urlText = BridgeSettings.baseURLString
-        tokenText = BridgeSettings.token
-        hasStoredToken = !BridgeSettings.token.isEmpty
-    }
-
-    private func check() async {
-        isChecking = true
-        defer { isChecking = false }
-        do {
-            let status = try await BridgeClient().status()
-            switch status.state {
-            case "ready":
-                statusText = "Puente listo\(status.username.map { " · sesión de @\($0)" } ?? "")."
-            case "no_session":
-                statusText = "El puente responde, pero aún no tiene sesión: falta el login de un solo uso."
-            case "checkpoint":
-                statusText = "Meta está pidiendo un código de verificación en la cuenta secundaria."
-            case "session_expired":
-                statusText = "La sesión del puente caducó: hay que repetir el login."
-            default:
-                statusText = "Estado del puente: \(status.state). \(status.detail ?? "")"
-            }
-        } catch {
-            // Una cancelación (salir de Ajustes a mitad de la
-            // comprobación) no es un fallo que enseñar.
-            statusText = error.isCancellation
-                ? nil
-                : ((error as? BridgeError)?.userMessage ?? "No se pudo conectar con el puente.")
         }
     }
 }

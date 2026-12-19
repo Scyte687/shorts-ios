@@ -3,9 +3,7 @@ import SwiftUI
 /// La hoja de comentarios de un short. En YouTube es SOLO LECTURA:
 /// la API de sousvide no exporta publicar comentarios (su
 /// documentación lo dice tal cual), así que no hay caja muerta —
-/// solo una nota al pie. En Instagram el puente sí publica
-/// (`media_comment` de instagrapi) y la caja aparece porque
-/// `canPostComments` lo declara la fuente según su /status.
+/// solo una nota al pie.
 struct CommentsView: View {
     let source: ShortSource
     let item: ShortItem

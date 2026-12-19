@@ -138,11 +138,11 @@ struct ShortsPagerView: View {
                 .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         }
         // Frente C (v0.1.3): SIN alerta modal. Antes, cualquier
-        // errorMessage del modelo — un timeout del puente al
-        // paginar, p. ej. — salía como «Algo falló» modal encima
-        // del video. Ahora: los fallos de carga viven en el
-        // estado vacío en línea y los de acciones en la banda
-        // transitoria de abajo.
+        // errorMessage del modelo — un timeout al paginar, p.
+        // ej. — salía como «Algo falló» modal encima del video.
+        // Ahora: los fallos de carga viven en el estado vacío
+        // en línea y los de acciones en la banda transitoria
+        // de abajo.
         .overlay(alignment: .bottom) {
             if let notice = model.notice {
                 Text(notice.text)
@@ -186,28 +186,13 @@ struct ShortsPagerView: View {
             if model.isLoading {
                 ProgressView().tint(.white)
             } else if let loadError = model.loadErrorMessage {
-                // Frente C: el fallo de carga (un timeout del
-                // puente, p. ej.) se dice AQUÍ, en línea, con su
-                // Recargar — nunca como alerta modal.
+                // Frente C: el fallo de carga se dice AQUÍ, en
+                // línea, con su Recargar — nunca como alerta
+                // modal.
                 VStack(spacing: 12) {
                     Image(systemName: "wifi.exclamationmark")
                         .font(.system(size: 32))
                     Text(loadError)
-                        .multilineTextAlignment(.center)
-                    Button("Recargar") { Task { await model.reload() } }
-                        .buttonStyle(.bordered)
-                }
-                .foregroundStyle(.white)
-                .padding(32)
-            } else if model.emptyIsThrottled {
-                // P1-5: vacío por FRENO de Meta, no «sin
-                // contenido»: se dice tal cual y Recargar
-                // reintenta la misma página (el modelo no marcó
-                // agotado).
-                VStack(spacing: 12) {
-                    Image(systemName: "hourglass")
-                        .font(.system(size: 32))
-                    Text("Instagram está tardando mucho en responder: Meta está frenando el feed ahora mismo. No es que no haya reels.")
                         .multilineTextAlignment(.center)
                     Button("Recargar") { Task { await model.reload() } }
                         .buttonStyle(.bordered)

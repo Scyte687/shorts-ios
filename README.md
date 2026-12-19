@@ -1,9 +1,8 @@
-# Shorts (iOS) — v0.1.9
+# Shorts (iOS) — v0.1.10
 
 Cliente iOS nativo (SwiftUI) de videos cortos verticales para Enrique:
 pager a pantalla completa estilo X (llenar = recortar, cero franjas),
-con dos fuentes intercambiables detrás de una sola interfaz
-(`ShortSource`):
+con una sola fuente detrás de la interfaz (`ShortSource`):
 
 - **YouTube Shorts**, compuesta de sus dos servidores (ver la
   evaluación abajo): el feed y la reproducción HLS salen de
@@ -11,9 +10,11 @@ con dos fuentes intercambiables detrás de una sola interfaz
   respaldo de reproducción por vídeo (v0.1.6) — y los
   comentarios, el «me gusta», el guardado y las suscripciones
   de **sousvide** (CT 224).
-- **Instagram Reels**, de su cuenta secundaria de consumo
-  (`urbano.mensulas0k`) a través de un puente propio en su propio
-  CT (CT 225, `ig-bridge`, ver `../ig-bridge/`).
+
+(La fuente de Instagram que tuvo hasta v0.1.9 se eliminó en
+v0.1.10: ver la nota de esa ronda abajo; las secciones
+históricas de este documento la siguen mencionando porque
+describen aquellas versiones.)
 
 Se firma en FlareStore con su certificado, como las hermanas
 (sousvide-ios, tubehaus-music). Molde idéntico: XcodeGen
@@ -545,6 +546,52 @@ suele quedarse por debajo — la app no le pedía el máximo
   shortsdata, la cadena TubeHaus→sousvide, likes/
   comentarios en sousvide, el audio ORIGINAL e Instagram
   quedan exactamente como estaban.
+
+## v0.1.10 (2026-12-19) — fuera Instagram: la app queda solo con YouTube
+
+La ronda de la limpieza: el puente de Instagram (CT 225) lleva
+apagado desde el 2026-12-18 y su servidor se borra, así que la
+app pierde TODA la fuente de Instagram y queda solo con
+YouTube, por orden de Enrique. Una sola build, sin tocar el
+comportamiento de YouTube.
+
+- **Borrados enteros**: `InstagramShortsSource.swift` (la
+  fuente completa, con su anillo de servidos y su caché de
+  guardados) y `BridgeClient.swift` (`BridgeClient` +
+  `BridgeSettings` + `BridgeError`: la URL del puente en
+  UserDefaults y su Bearer en el Keychain).
+- **RootView**: fuera `@State instagram`, fuera el selector de
+  fuente flotante (las dos burbujas) y el `@AppStorage`
+  `activeSourceID`; la raíz usa siempre la fuente de YouTube.
+  Pestañas finales: Para ti / Siguiendo / Buscar / Guardados /
+  Ajustes (Buscar ya es permanente). El cromo auto-ocultable y
+  el toast de descargas se quedan.
+- **SettingsView**: fuera la `BridgeSection` entera y la parte
+  de Instagram de la nota «Acerca de» (quedan TubeHaus y
+  sousvide). El ajuste «Restablecer aprendizaje» se queda
+  FUNCIONAL y sus textos de la semilla NO cambian ni una letra.
+- **ShortsFeedModel**: las condiciones `source.id ==
+  "instagram"` se simplifican a la semántica de YouTube (en
+  «Para ti» un `nextCursor` nil NO agota porque TubeHaus
+  remuestrea; en Siguiendo/Buscar/Guardados sí agota), fuera el
+  caso `BridgeError` del mapeo de errores y fuera el mecanismo
+  `throttled`/`emptyIsThrottled`, que solo fijaba el puente
+  (YouTube nunca lo activaba: su comportamiento observable es
+  idéntico). El estado vacío «Instagram está tardando…» del
+  pager desaparece con él.
+- **ShortSource y el resto**: comentarios reescritos sin
+  referencias a Instagram ni al puente; el protocolo queda
+  funcionalmente igual para YouTube. `project.yml`: el permiso
+  de Fotos ya no menciona reels.
+- **Se queda intacto**: «Para ti» y «Siguiendo» de
+  v0.1.6–v0.1.9 completos (TubeHaus→sousvide, calidad máxima,
+  audio original, mezcla, aprendizaje por canal y temas,
+  Buscar en cuadrícula, likes/guardar/comentarios vía
+  sousvide), la lista de canales (ChannelListClient/shortsdata)
+  y la SEMILLA de afinidad con su campo `puntaje` — su origen
+  en el historial sigue documentado en `AffinityStore` y
+  `ChannelListClient`, y es lo único que aún nombra a Instagram
+  en el código, junto a los textos del restablecer en Ajustes.
 
 ## v0.1.9 (2026-12-18) — aprendizaje local de gustos (canal + temas), semilla de Instagram y Buscar en cuadrícula
 
