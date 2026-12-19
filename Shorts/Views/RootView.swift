@@ -4,7 +4,8 @@ import SwiftUI
 /// YouTube) y, dentro, las pestañas. El selector de fuente es una
 /// cabecera FIJA sobre todo el TabView (ítem 6): dos burbujas solo
 /// con el logo de cada plataforma (ítem 11), pegadas al borde
-/// superior seguro y visibles en todas las pestañas. Todo el
+/// físico superior (área segura ignorada, v0.1.2 P1-4) y visibles
+/// en todas las pestañas. Todo el
 /// cromo — selector y barra de pestañas — se auto-oculta tras
 /// ~3 s de reproducción (ítem 12, ver `ChromeController`).
 struct RootView: View {
@@ -86,6 +87,13 @@ struct RootView: View {
             }
 
             sourcePicker
+                // P1-4 (v0.1.2): pegado al borde FÍSICO superior.
+                // Sin esto, el ZStack lo coloca dentro del área
+                // segura y «flota» bajo la hora con un hueco
+                // grande; con el área segura superior ignorada y
+                // un padding fijo pequeño queda arriba del todo,
+                // en todas las pestañas.
+                .ignoresSafeArea(edges: .top)
                 .opacity(chrome.visible ? 1 : 0)
                 .allowsHitTesting(chrome.visible)
                 .animation(.easeInOut(duration: 0.25), value: chrome.visible)
@@ -118,7 +126,9 @@ struct RootView: View {
         }
         .padding(4)
         .background(.ultraThinMaterial, in: Capsule())
-        .padding(.top, 6)
+        // Desde el borde físico (el área segura superior se
+        // ignora en el sitio donde se coloca): fijo y pequeño.
+        .padding(.top, 12)
     }
 
     private func sourceChip(id: String, icon: String) -> some View {
