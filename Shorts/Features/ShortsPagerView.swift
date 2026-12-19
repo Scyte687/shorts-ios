@@ -115,6 +115,9 @@ struct ShortsPagerView: View {
             if currentID == nil, initialID == nil { currentID = firstID }
         }
         .onChange(of: currentID) { _, newID in
+            // Red de seguridad del bloqueo por zoom (P0-1): al
+            // cambiar de ítem el pager NUNCA queda desactivado.
+            zoomLock = false
             guard let newID,
                   let item = model.items.first(where: { $0.id == newID })
             else { return }
@@ -213,15 +216,23 @@ struct ShortsPagerView: View {
 /// Una página del pager: el video a pantalla completa, el riel de
 /// acciones a la derecha y el pie con canal y título.
 ///
-/// Gestos (v0.1.1, ítems 7, 8, 9, 12 y 16):
+/// Gestos (ítems 7, 8, 9, 12 y 16; arbitraje rehecho en
+/// v0.1.2, P0-1):
+/// - **El scroll del pager manda**: ningún gesto personalizado
+///   reclama la secuencia de arrastre. Sin DragGesture sobre la
+///   superficie; el único bloqueo del scroll es un pellizco
+///   realmente en curso, y cuelga de un @GestureState que iOS
+///   resetea siempre (fin o cancelación del gesto).
 /// - Un toque: pausa/reanuda — o solo enseña el cromo si estaba
 ///   oculto (ítem 12).
 /// - Doble toque por tercios: izquierdo −10 s, central «me gusta»,
 ///   derecho +10 s.
-/// - Toque sostenido: 2× mientras dura (solo sonando).
+/// - Toque sostenido: 2× mientras dura (solo sonando), por
+///   LongPressGesture con maximumDistance 12: mover el dedo lo
+///   cancela y cede al pager al instante.
 /// - Pellizco: zoom hacia el punto entre los dedos (1×–4×) con
-///   desplazamiento; al soltar vuelve suave al encuadre completo
-///   y el pager no cambia de ítem mientras hay zoom.
+///   desplazamiento del encuadre; al soltar vuelve suave al
+///   encuadre completo.
 /// - La barra inferior es arrastrable (scrub con tiempo destino).
 private struct ShortCell: View {
     let item: ShortItem
@@ -245,16 +256,17 @@ private struct ShortCell: View {
     @State private var seekFlash: SeekFlash?
     @State private var scrubbing = false
     @State private var scrubFraction: Double = 0
-    // Zoom (ítem 16)
+    // Zoom (ítem 16). El «pellizco en curso» vive en un
+    // @GestureState: iOS lo devuelve a false SIEMPRE al terminar
+    // el gesto, también cuando el sistema lo cancela — en v0.1.1
+    // el bloqueo del pager colgaba de un onEnded que una
+    // cancelación podía saltarse, y el pager quedaba desactivado
+    // para siempre (P0-1 de la v0.1.2).
+    @GestureState private var pinchTracking = false
     @State private var zoomScale: CGFloat = 1
     @State private var zoomOffset: CGSize = .zero
     @State private var zoomAnchor: UnitPoint = .center
-    @State private var zoomStartScale: CGFloat = 1
-    @State private var zoomBaseOffset: CGSize = .zero
-    @State private var pinchActive = false
-    // Toque sostenido 2× (ítem 9), detectado sobre el mismo arrastre
-    @State private var dragStartTime: Date?
-    @State private var holdFired = false
+    @State private var zoomStartScale: CGFloat?
 
     private struct SeekFlash: Identifiable {
         let id = UUID()
@@ -356,6 +368,11 @@ private struct ShortCell: View {
             }
         }
         .background(.black)
+        .onDisappear {
+            // Si la celda se va a mitad de pellizco, el bloqueo
+            // del pager se suelta con ella (P0-1).
+            onZoomChange(false)
+        }
     }
 
     // MARK: - Superficie y gestos
@@ -402,56 +419,31 @@ private struct ShortCell: View {
                     }
                 }
             }
-        let touchDrag = DragGesture(minimumDistance: 0, coordinateSpace: .local)
-            .onChanged { value in
-                guard isCurrent else { return }
-                if pinchActive || zoomScale > 1.01 {
-                    // Desplazar el encuadre mientras se pellizca.
-                    zoomOffset = CGSize(
-                        width: zoomBaseOffset.width + value.translation.width,
-                        height: zoomBaseOffset.height + value.translation.height
-                    )
-                    return
-                }
-                if dragStartTime == nil { dragStartTime = value.time }
-                guard !holdFired,
-                      let start = dragStartTime,
-                      value.time.timeIntervalSince(start) >= 0.35,
-                      hypot(value.translation.width, value.translation.height) < 12
-                else { return }
-                holdFired = true
-                pool.setHoldSpeed(true)
-                chrome.poke()
-            }
-            .onEnded { _ in
-                if holdFired {
-                    pool.setHoldSpeed(false)
-                    holdFired = false
-                }
-                dragStartTime = nil
-                zoomBaseOffset = zoomOffset
-            }
+        // Pellizco (ítem 16): el estado «en curso» va por
+        // @GestureState (ver la nota en las propiedades) y el
+        // encuadre sigue al punto entre los dedos vía el ancla.
         let magnify = MagnifyGesture()
+            .updating($pinchTracking) { _, state, _ in
+                state = true
+            }
             .onChanged { value in
                 guard isCurrent else { return }
-                if !pinchActive {
-                    pinchActive = true
-                    zoomAnchor = value.startAnchor
+                if zoomStartScale == nil {
                     zoomStartScale = zoomScale
-                    zoomBaseOffset = zoomOffset
-                    onZoomChange(true)
+                    zoomAnchor = value.startAnchor
                     chrome.poke()
                 }
-                zoomScale = min(max(zoomStartScale * value.magnification, 1), 4)
+                let start = zoomStartScale ?? 1
+                zoomScale = min(max(start * value.magnification, 1), 4)
+                let maxX = geo.size.width * (zoomScale - 1) / 2
+                let maxY = geo.size.height * (zoomScale - 1) / 2
+                zoomOffset = CGSize(
+                    width: min(max((value.anchor.x - value.startAnchor.x) * geo.size.width, -maxX), maxX),
+                    height: min(max((value.anchor.y - value.startAnchor.y) * geo.size.height, -maxY), maxY)
+                )
             }
             .onEnded { _ in
-                pinchActive = false
-                onZoomChange(false)
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-                    zoomScale = 1
-                    zoomOffset = .zero
-                }
-                zoomBaseOffset = .zero
+                resetZoom()
             }
         return Color.clear
             .contentShape(Rectangle())
@@ -479,10 +471,48 @@ private struct ShortCell: View {
                     }
                 }
             }
-            .simultaneousGesture(touchDrag)
+            // Ítem 9 (2× sostenido) SIN tocar el scroll: un
+            // LongPressGesture no reclama la secuencia de arrastre
+            // — si el dedo se mueve más de 12 pt el gesto fracasa
+            // y si el pager empieza a moverse el sistema lo
+            // cancela (pressing(false) suelta la velocidad). En
+            // v0.1.1 esto era un DragGesture(minimumDistance: 0)
+            // simultáneo sobre toda la pantalla: reconocía en el
+            // mismo toque y le disputaba cada deslizamiento al
+            // ScrollView — el pager quedó fijo (P0-1 de v0.1.2).
+            // Aquí manda el scroll; ningún gesto personalizado
+            // puede bloquearlo salvo un pellizco realmente en
+            // curso.
+            .onLongPressGesture(minimumDuration: 0.35, maximumDistance: 12, pressing: { pressing in
+                guard isCurrent else { return }
+                if pressing {
+                    pool.setHoldSpeed(true)
+                    chrome.poke()
+                } else if pool.holdSpeedActive {
+                    pool.setHoldSpeed(false)
+                }
+            }, perform: {})
             .simultaneousGesture(magnify)
+            .onChange(of: pinchTracking) { _, active in
+                // El bloqueo del pager sigue al @GestureState:
+                // se libera en onEnded Y ante cualquier
+                // cancelación del gesto, garantizado por iOS.
+                onZoomChange(active)
+                if !active { resetZoom() }
+            }
             // La franja inferior es de la barra de progreso.
-            .padding(.bottom, 28)
+            .padding(.bottom, 34)
+    }
+
+    /// Vuelta suave al encuadre completo (al soltar el pellizco
+    /// o si el sistema lo cancela a mitad).
+    private func resetZoom() {
+        zoomStartScale = nil
+        guard zoomScale != 1 || zoomOffset != .zero else { return }
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+            zoomScale = 1
+            zoomOffset = .zero
+        }
     }
 
     private func flashSeek(forward: Bool) {
