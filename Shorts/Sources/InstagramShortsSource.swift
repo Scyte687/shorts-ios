@@ -20,10 +20,15 @@ final class InstagramShortsSource: ShortSource {
     let canPostComments = false
     let supportsLikes = true
     let supportsComments = true
-    let supportsFollow = false
+    let supportsFollow = true
     let supportsSaving = false
 
     private let bridge = BridgeClient()
+    private struct CachedComments {
+        let page: ShortCommentsPage
+        let expiresAt: Date
+    }
+    private var commentsCache: [String: CachedComments] = [:]
 
     func availability() async -> SourceAvailability {
         do {
@@ -127,18 +132,34 @@ final class InstagramShortsSource: ShortSource {
     }
 
     func setFollowing(_ item: ShortItem, following: Bool) async throws -> Bool {
-        throw ShortSourceError.message("El puente de Instagram no permite seguir desde la app.")
+        guard let userId = item.channelID, !userId.isEmpty else {
+            throw ShortSourceError.message("Este reel no trajo el id del autor para poder seguir.")
+        }
+        do {
+            return try await bridge.setFollowing(userId: userId, follow: following)
+        } catch let error as BridgeError {
+            throw ShortSourceError.message(error.userMessage)
+        }
     }
 
     func comments(_ item: ShortItem, cursor: String?) async throws -> ShortCommentsPage {
+        let cacheKey = "\(item.id)|\(cursor ?? "")"
+        if let cached = commentsCache[cacheKey], cached.expiresAt > Date() {
+            return cached.page
+        }
         do {
             let response = try await bridge.comments(id: item.id, cursor: cursor)
-            return ShortCommentsPage(
+            let page = ShortCommentsPage(
                 comments: response.comments.map(Self.makeComment),
                 nextCursor: response.nextCursor,
                 disabled: response.disabled ?? false,
                 totalCount: response.totalCount ?? item.commentCount
             )
+            commentsCache[cacheKey] = CachedComments(
+                page: page,
+                expiresAt: Date().addingTimeInterval(120)
+            )
+            return page
         } catch let error as BridgeError {
             throw ShortSourceError.message(error.userMessage)
         }
@@ -163,7 +184,7 @@ final class InstagramShortsSource: ShortSource {
         return ShortItem(
             id: media.id,
             title: caption,
-            channelID: media.author.username,
+            channelID: media.author.id ?? media.author.username,
             channelName: channelName,
             channelHandle: media.author.username,
             channelAvatarURL: media.author.avatarUrl.flatMap(URL.init(string:)),
@@ -172,7 +193,7 @@ final class InstagramShortsSource: ShortSource {
             commentCount: media.commentCount,
             liked: media.liked ?? false,
             publishedAt: parseISO(media.publishedAt),
-            following: nil,
+            following: media.author.following,
             duration: media.durationSeconds,
             directVideoURL: media.videoUrl.flatMap(URL.init(string:)),
             shareURL: media.permalink.flatMap(URL.init(string:))

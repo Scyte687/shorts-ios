@@ -172,9 +172,11 @@ struct BridgeFeedResponse: Decodable {
 }
 
 struct BridgeAuthor: Decodable {
+    let id: String?
     let username: String
     let displayName: String?
     let avatarUrl: String?
+    let following: Bool?
 }
 
 struct BridgeFeedItem: Decodable {
@@ -210,6 +212,11 @@ struct BridgeComment: Decodable {
 struct BridgeLikeResponse: Decodable {
     let id: String
     let liked: Bool
+}
+
+struct BridgeFollowResponse: Decodable {
+    let userId: String
+    let following: Bool
 }
 
 private struct BridgeErrorBody: Decodable {
@@ -273,6 +280,24 @@ actor BridgeClient {
             body: Body(id: id, liked: liked)
         )
         return response.liked
+    }
+
+    @discardableResult
+    func setFollowing(userId: String, follow: Bool) async throws -> Bool {
+        struct Body: Encodable {
+            let userId: String
+            let follow: Bool
+            enum CodingKeys: String, CodingKey {
+                case userId = "user_id"
+                case follow
+            }
+        }
+        let response: BridgeFollowResponse = try await request(
+            method: "POST",
+            path: "/follow",
+            body: Body(userId: userId, follow: follow)
+        )
+        return response.following
     }
 
     // MARK: - Núcleo
