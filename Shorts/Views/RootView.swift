@@ -9,10 +9,10 @@ import SwiftUI
 /// pestañas — se auto-oculta tras ~3 s de reproducción (ítem 12,
 /// ver `ChromeController`).
 ///
-/// v0.1.11: vuelve la fuente Instagram (PuenteReels, solo lectura)
-/// con sus pestañas Para ti / Siguiendo / Ajustes. Buscar y
-/// Guardados siguen siendo solo de YouTube (el puente no tiene
-/// búsqueda ni guardados).
+/// v0.1.11/12: vuelve la fuente Instagram (PuenteReels) con sus
+/// pestañas Para ti / Siguiendo / Ajustes; permite leer comentarios
+/// y dar/quitar me gusta. Buscar y Guardados siguen siendo solo de
+/// YouTube (el puente no tiene búsqueda ni guardados).
 struct RootView: View {
     @EnvironmentObject private var session: SessionStore
 
