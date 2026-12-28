@@ -97,7 +97,7 @@ final class ShortsFeedModel: ObservableObject {
             // En «Para ti» un nextCursor nil NO agota: TubeHaus
             // remuestrea. En Siguiendo, Buscar y Guardados sí.
             if page.nextCursor == nil && !page.items.isEmpty
-                && mode != .feed {
+                && (mode != .feed || source.id == "instagram") {
                 exhausted = true
             }
             // P0-4: si la primera página salió famélica y hay
@@ -170,10 +170,12 @@ final class ShortsFeedModel: ObservableObject {
             // El feed de inicio no pagina (remuestrea): dos
             // remuestreos sin nada nuevo = se acabó por ahora.
             if emptyAppends >= 2 { exhausted = true }
-        } else if page.nextCursor == nil && mode != .feed {
+        } else if page.nextCursor == nil && (mode != .feed || source.id == "instagram") {
             // Sin cursor no hay más página: en «Siguiendo»,
-            // Buscar y Guardados siempre. En «Para ti» un
-            // nextCursor nil no agota (TubeHaus remuestrea).
+            // Buscar y Guardados siempre, y en el «Para ti» de
+            // Instagram también (el feed del puente es una caché
+            // finita de 20 reels por lote). En YouTube «Para ti»
+            // un nextCursor nil no agota (TubeHaus remuestrea).
             exhausted = true
         }
         if !fresh.isEmpty { emptyAppends = 0 }
@@ -417,6 +419,8 @@ final class ShortsFeedModel: ObservableObject {
         case let error as ShortSourceError:
             return error.userMessage
         case let error as SousVideError:
+            return error.userMessage
+        case let error as BridgeError:
             return error.userMessage
         default:
             // P1 (v0.1.4): el defecto jamás es el texto crudo
