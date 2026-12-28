@@ -1,4 +1,4 @@
-# Shorts (iOS) — v0.1.13
+# Shorts (iOS) — v0.1.14
 
 Cliente iOS nativo (SwiftUI) de videos cortos verticales para Enrique:
 pager a pantalla completa estilo X (llenar = recortar, cero franjas),
@@ -613,6 +613,14 @@ suele quedarse por debajo — la app no le pedía el máximo
   shortsdata, la cadena TubeHaus→sousvide, likes/
   comentarios en sousvide, el audio ORIGINAL e Instagram
   quedan exactamente como estaban.
+
+## v0.1.14 (2026-12-28) — reels distintos por dispositivo y refresco real
+
+- **Rotación persistida en el puente:** cada `GET /feed?fresh=1` (apertura de la app, cambio de dispositivo, pull-to-refresh) sirve el siguiente tramo de 10 reels de una rotación guardada en `state.json` (`cursor`, buffer y anillo de vistos), pidiendo páginas nuevas a Instagram solo cuando hace falta. Cambiar de iPhone a iPad ya no repite los mismos 30 reels.
+- **Scroll infinito:** el `next_cursor` del feed rotado es `"next"`; al llegar al final la app pide `GET /feed?cursor=next` y recibe el siguiente tramo (10 reels), manteniendo vivo el mismo proxy/cadencia/topes/hard-stop.
+- **Pull-to-refresh real en Instagram:** `ShortsFeedModel.refresh()` reemplaza la lista por el tramo nuevo en vez de prependear sobre los mismos; al deslizar para actualizar cambian los reels.
+- **Compatibilidad:** las rutas antiguas (`/feed` sin parámetros y `/feed?cursor=<cursor IG>`) siguen respondiendo igual para versiones anteriores.
+- **Versión 0.1.14 (build 15).**
 
 ## v0.1.13 (2026-12-28) — comentarios rápidos, seguir canales y navegación en el riel derecho
 

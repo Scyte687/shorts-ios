@@ -252,8 +252,11 @@ actor BridgeClient {
         try await request(path: "/status")
     }
 
-    func feed(cursor: String? = nil) async throws -> BridgeFeedResponse {
+    func feed(cursor: String? = nil, fresh: Bool = false) async throws -> BridgeFeedResponse {
         var query: [URLQueryItem] = []
+        if fresh {
+            query.append(URLQueryItem(name: "fresh", value: "1"))
+        }
         if let cursor, !cursor.isEmpty {
             query.append(URLQueryItem(name: "cursor", value: cursor))
         }
