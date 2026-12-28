@@ -265,8 +265,10 @@ struct ShortsPagerView: View {
 ///   resetea siempre (fin o cancelación del gesto).
 /// - Un toque: pausa/reanuda — o solo enseña el cromo si estaba
 ///   oculto (ítem 12).
-/// - Doble toque por tercios: izquierdo −10 s, central «me gusta»,
-///   derecho +10 s.
+/// - Doble toque en cualquier punto: «me gusta» (v0.1.12).
+/// - Barra inferior: arrastrar recorre la secuencia fotograma a
+///   fotograma (pausa y hace seek continuo); en pausa, los botones
+///   de fotograma ±1 avanzan/retroceden un fotograma exacto.
 /// - Toque sostenido: 2× mientras dura (solo sonando), por
 ///   LongPressGesture con maximumDistance 12: mover el dedo lo
 ///   cancela y cede al pager al instante.
@@ -357,7 +359,8 @@ private struct ShortCell: View {
 
                 // Ítem 8: fotograma a fotograma, solo en pausa y
                 // con el cromo visible — botones PEQUEÑOS abajo,
-                // junto a la barra. En v0.1.1 iban en un HStack
+                // junto a la barra. En Instagram el MP4 directo
+                // responde igual que el HLS de YouTube. En v0.1.1 iban en un HStack
                 // centrado con offset: salían grandes en el CENTRO
                 // de la pantalla (P0-3 de v0.1.2). Y en v0.1.2
                 // quedaron a 44 pt del suelo: la píldora flotante
@@ -454,25 +457,20 @@ private struct ShortCell: View {
 
     private func gestureOverlay(geo: GeometryProxy) -> some View {
         let doubleTap = SpatialTapGesture(count: 2)
-            .onEnded { value in
+            .onEnded { _ in
                 guard isCurrent else { return }
                 chrome.poke()
-                let third = value.location.x / max(geo.size.width, 1)
-                if third < 1.0 / 3.0 {
-                    pool.seek(bySeconds: -10)
-                    flashSeek(forward: false)
-                } else if third > 2.0 / 3.0 {
-                    pool.seek(bySeconds: 10)
-                    flashSeek(forward: true)
-                } else if supportsLikes {
-                    onDoubleTapLike()
-                    withAnimation(.spring(response: 0.32, dampingFraction: 0.55)) {
-                        heartBurst = true
-                    }
-                    Task {
-                        try? await Task.sleep(nanoseconds: 550_000_000)
-                        withAnimation(.easeOut(duration: 0.2)) { heartBurst = false }
-                    }
+                // Doble toque en cualquier punto = me gusta (como
+                // Instagram), ya no salta ±10 s por tercios. Si la
+                // fuente no soporta likes, no hace nada.
+                guard supportsLikes else { return }
+                onDoubleTapLike()
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.55)) {
+                    heartBurst = true
+                }
+                Task {
+                    try? await Task.sleep(nanoseconds: 550_000_000)
+                    withAnimation(.easeOut(duration: 0.2)) { heartBurst = false }
                 }
             }
         // Pellizco (ítem 16): el estado «en curso» va por
@@ -821,13 +819,23 @@ private struct ShortCell: View {
                 .highPriorityGesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
-                            scrubbing = true
+                            if !scrubbing {
+                                scrubbing = true
+                                // Pausa y recorre la secuencia con el
+                                // dedo: el video enseña cada fotograma
+                                // mientras se arrastra (estilo
+                                // Instagram). Al soltar reanuda si
+                                // estaba sonando.
+                                pool.beginScrub()
+                            }
                             scrubFraction = min(max(value.location.x / max(bar.size.width, 1), 0), 1)
+                            pool.seek(toFraction: scrubFraction)
                             chrome.poke()
                         }
                         .onEnded { _ in
                             pool.seek(toFraction: scrubFraction)
                             scrubbing = false
+                            pool.endScrub()
                         }
                 )
             }
