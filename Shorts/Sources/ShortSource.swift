@@ -131,6 +131,14 @@ protocol ShortSource: AnyObject {
     var displayName: String { get }
     /// ¿Puede la interfaz enseñar la caja de publicar comentarios?
     var canPostComments: Bool { get }
+    /// Acciones que la fuente soporta de verdad. La interfaz oculta
+    /// los botones que no aplican (p. ej. Instagram es de solo
+    /// lectura en PuenteReels: sin like, comentarios, seguir ni
+    /// guardar).
+    var supportsLikes: Bool { get }
+    var supportsComments: Bool { get }
+    var supportsFollow: Bool { get }
+    var supportsSaving: Bool { get }
 
     func availability() async -> SourceAvailability
     /// La página «Para ti» de la fuente.
@@ -187,6 +195,11 @@ protocol ShortSource: AnyObject {
 }
 
 extension ShortSource {
+    var supportsLikes: Bool { true }
+    var supportsComments: Bool { true }
+    var supportsFollow: Bool { true }
+    var supportsSaving: Bool { true }
+
     func reportViewing(_ item: ShortItem, watchedSeconds: Double) async {}
 
     func feedPage(cursor: String?, fresh: Bool) async throws -> ShortPage {

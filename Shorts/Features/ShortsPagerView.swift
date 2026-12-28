@@ -219,6 +219,10 @@ struct ShortsPagerView: View {
                             item: item,
                             isCurrent: item.id == currentID,
                             fillMode: model.fillMode(for: item, defaultMode: defaultFillMode),
+                            supportsLikes: model.source.supportsLikes,
+                            supportsComments: model.source.supportsComments,
+                            supportsFollow: model.source.supportsFollow,
+                            supportsSaving: model.source.supportsSaving,
                             onToggleFill: { model.toggleFillMode(for: item, defaultMode: defaultFillMode) },
                             onLike: { Task { await model.toggleLike(item) } },
                             onDoubleTapLike: { Task { await model.likeFromDoubleTap(item) } },
@@ -274,6 +278,10 @@ private struct ShortCell: View {
     let item: ShortItem
     let isCurrent: Bool
     let fillMode: FillMode
+    let supportsLikes: Bool
+    let supportsComments: Bool
+    let supportsFollow: Bool
+    let supportsSaving: Bool
     let onToggleFill: () -> Void
     let onLike: () -> Void
     let onDoubleTapLike: () -> Void
@@ -456,7 +464,7 @@ private struct ShortCell: View {
                 } else if third > 2.0 / 3.0 {
                     pool.seek(bySeconds: 10)
                     flashSeek(forward: true)
-                } else {
+                } else if supportsLikes {
                     onDoubleTapLike()
                     withAnimation(.spring(response: 0.32, dampingFraction: 0.55)) {
                         heartBurst = true
@@ -658,15 +666,17 @@ private struct ShortCell: View {
                     }
                 }
 
-                Button(action: onFollow) {
-                    Text(item.following == true ? "Siguiendo" : "Seguir")
-                        .font(.caption.weight(.bold))
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 6)
-                        .background(
-                            item.following == true ? Color.white.opacity(0.22) : Color.red,
-                            in: Capsule()
-                        )
+                if supportsFollow {
+                    Button(action: onFollow) {
+                        Text(item.following == true ? "Siguiendo" : "Seguir")
+                            .font(.caption.weight(.bold))
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(
+                                item.following == true ? Color.white.opacity(0.22) : Color.red,
+                                in: Capsule()
+                            )
+                    }
                 }
             }
 
@@ -682,18 +692,22 @@ private struct ShortCell: View {
 
     private var rail: some View {
         VStack(spacing: 15) {
-            railButton(
-                icon: item.liked ? "heart.fill" : "heart",
-                tint: item.liked ? .red : .white,
-                label: Format.count(item.likeCount),
-                action: onLike
-            )
-            railButton(
-                icon: "bubble.left.fill",
-                tint: .white,
-                label: Format.count(item.commentCount),
-                action: onComments
-            )
+            if supportsLikes {
+                railButton(
+                    icon: item.liked ? "heart.fill" : "heart",
+                    tint: item.liked ? .red : .white,
+                    label: Format.count(item.likeCount),
+                    action: onLike
+                )
+            }
+            if supportsComments {
+                railButton(
+                    icon: "bubble.left.fill",
+                    tint: .white,
+                    label: Format.count(item.commentCount),
+                    action: onComments
+                )
+            }
             if let shareURL = item.shareURL {
                 ShareLink(item: shareURL) {
                     VStack(spacing: 3) {
@@ -706,12 +720,14 @@ private struct ShortCell: View {
                     .shadow(color: .black.opacity(0.5), radius: 4)
                 }
             }
-            railButton(
-                icon: item.isSaved ? "bookmark.fill" : "bookmark",
-                tint: .white,
-                label: item.isSaved ? "Guardado" : "Guardar",
-                action: onToggleSave
-            )
+            if supportsSaving {
+                railButton(
+                    icon: item.isSaved ? "bookmark.fill" : "bookmark",
+                    tint: .white,
+                    label: item.isSaved ? "Guardado" : "Guardar",
+                    action: onToggleSave
+                )
+            }
             downloadButton
             railButton(
                 icon: fillMode.isFill

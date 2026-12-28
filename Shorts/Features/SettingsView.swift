@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Ajustes: el encaje por defecto, el vínculo con TubeHaus (el
-/// feed de Shorts) y la cuenta de sousvide.
+/// feed de Shorts), el puente de Instagram y la cuenta de sousvide.
 struct SettingsView: View {
     @EnvironmentObject private var session: SessionStore
     @AppStorage("fillModeDefault") private var fillModeDefaultRaw = FillMode.fill.rawValue
@@ -67,6 +67,8 @@ struct SettingsView: View {
 
                 TubeHausPairingSection()
 
+                BridgeSection()
+
                 Section("Cuenta de sousvide") {
                     LabeledContent("Instancia", value: session.instanceURLString)
                     if let user = session.user {
@@ -82,7 +84,7 @@ struct SettingsView: View {
                         "Versión",
                         value: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—")
                     )
-                    Text("Shorts se alimenta de tus servidores: el feed sale de TubeHaus, y la reproducción y los comentarios de sousvide.")
+                    Text("Shorts se alimenta de tus servidores: el feed de YouTube sale de TubeHaus, la reproducción y los comentarios de sousvide, y los Reels del puente de Instagram de tu cuenta secundaria.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -230,6 +232,117 @@ private struct TubeHausPairingSection: View {
             pendingCode = nil
             pendingPath = nil
             statusText = "Se acabó la espera sin aprobación. Vuelve a intentarlo."
+        }
+    }
+}
+
+/// El puente de Instagram (PuenteReels, CT 232): su URL y su token,
+/// y la comprobación de su estado. El login NO vive aquí: la sesión
+/// de la cuenta secundaria se captura a mano en el CT del puente y
+/// el servicio solo sirve su caché de Reels en /feed.
+///
+/// Persistencia (v0.1.3, frente B): la fuente de verdad es el
+/// almacén (`BridgeSettings`: URL en UserDefaults, token en el
+/// Keychain) y los campos se RELEEN de ahí en cada aparición.
+private struct BridgeSection: View {
+    @State private var urlText: String = BridgeSettings.baseURLString
+    @State private var tokenText: String = ""
+    @State private var hasStoredToken = !BridgeSettings.token.isEmpty
+    @State private var statusText: String?
+    @State private var isChecking = false
+
+    var body: some View {
+        Section {
+            TextField("URL del puente", text: $urlText)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+            SecureField(
+                hasStoredToken ? "Token del puente (guardado)" : "Token del puente",
+                text: $tokenText
+            )
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            Button {
+                BridgeSettings.baseURLString = urlText.trimmingCharacters(in: .whitespacesAndNewlines)
+                // Campo vacío = conservar el token guardado;
+                // jamás se escribe un vacío encima.
+                if !tokenText.isEmpty {
+                    BridgeSettings.token = tokenText
+                }
+                reloadFields()
+                Task { await check() }
+            } label: {
+                HStack {
+                    Text("Guardar y comprobar")
+                    if isChecking { ProgressView() }
+                }
+            }
+            .disabled(isChecking)
+            if hasStoredToken {
+                HStack {
+                    Label("Token guardado", systemImage: "checkmark.circle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(.green)
+                    Spacer()
+                    Button("Borrar token", role: .destructive) {
+                        BridgeSettings.token = ""
+                        reloadFields()
+                    }
+                    .font(.footnote)
+                }
+            }
+            if let statusText {
+                Text(statusText)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("Instagram (puente)")
+        } footer: {
+            Text("El puente vive en el CT 232 (igpuente) con la sesión de tu cuenta secundaria capturada a mano; sirve una caché de Reels de solo lectura que se refresca 2–4 veces al día. El inicio de sesión no se hace desde la app.\n\nLa URL y el token se guardan una vez y quedan: sobreviven a los cambios de fuente y a los reinicios. Deja el campo del token vacío para conservar el guardado; solo se reemplaza si escribes uno nuevo.")
+        }
+        .onAppear { reloadFields() }
+    }
+
+    /// Los campos se releen del almacén en cada aparición: lo que
+    /// se ve es lo que hay guardado, no una foto vieja. El token
+    /// se enseña enmascarado por el propio SecureField.
+    private func reloadFields() {
+        urlText = BridgeSettings.baseURLString
+        tokenText = BridgeSettings.token
+        hasStoredToken = !BridgeSettings.token.isEmpty
+    }
+
+    private func check() async {
+        isChecking = true
+        defer { isChecking = false }
+        do {
+            let status = try await BridgeClient().status()
+            if status.killSwitch == true || status.state == "detenido" {
+                statusText = "El puente está detenido (kill-switch)."
+                return
+            }
+            switch status.state {
+            case "sesion_caida":
+                statusText = "La sesión de Instagram del puente caducó o Meta pidió una verificación: hay que recapturar las cookies a mano en el CT 232."
+            case "ok", "degradado", "inicial":
+                let count = status.cache?.itemCount ?? 0
+                if status.cache?.exists == true {
+                    let stale = status.cache?.stale == true ? " (caché vencida; se renovará en la próxima ventana)" : ""
+                    statusText = "Puente listo · \(count) reels en caché\(stale)."
+                } else {
+                    statusText = "El puente responde, aún no tiene reels en caché: se llenará en la próxima ventana automática."
+                }
+            default:
+                statusText = "Estado del puente: \(status.state)."
+            }
+        } catch {
+            // Una cancelación (salir de Ajustes a mitad de la
+            // comprobación) no es un fallo que enseñar.
+            statusText = error.isCancellation
+                ? nil
+                : ((error as? BridgeError)?.userMessage ?? "No se pudo conectar con el puente.")
         }
     }
 }
