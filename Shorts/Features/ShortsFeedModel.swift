@@ -122,6 +122,16 @@ final class ShortsFeedModel: ObservableObject {
         do {
             // Pull-to-refresh = recarga manual: fresh (P0-5).
             let page = try await fetchPage(cursor: nil, fresh: true)
+            if source.id == "instagram" {
+                // En Instagram el refresco pide al puente el
+                // siguiente tramo de la rotación: se reemplaza la
+                // lista para que cambien los reels de verdad.
+                items = Self.dedup(page.items)
+                cursor = page.nextCursor
+                exhausted = page.nextCursor == nil
+                errorMessage = nil
+                return
+            }
             let known = Set(items.map(\.id))
             let fresh = page.items.filter { !known.contains($0.id) }
             if !fresh.isEmpty {
