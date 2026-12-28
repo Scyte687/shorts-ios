@@ -382,6 +382,29 @@ final class ShortsPlayerPool: ObservableObject {
     // MARK: - Seek, fotogramas y 2× (ítems 7, 8 y 9)
 
     /// Salto a una fracción de la duración (la barra arrastrable).
+    private var scrubWasPlaying = false
+
+    /// Arrastre de la barra (v0.1.12): pausa el video y permite
+    /// hacer seek continuo con el dedo para ver la secuencia
+    /// fotograma a fotograma; al soltar reanuda si estaba sonando.
+    func beginScrub() {
+        guard let currentID, let player = players[currentID] else { return }
+        clearHoldSpeed()
+        scrubWasPlaying = player.timeControlStatus != .paused
+        if scrubWasPlaying {
+            player.pause()
+        }
+    }
+
+    func endScrub() {
+        guard let currentID, let player = players[currentID] else { return }
+        let resume = scrubWasPlaying
+        scrubWasPlaying = false
+        if resume {
+            player.play()
+        }
+    }
+
     func seek(toFraction fraction: Double) {
         guard let currentID, let player = players[currentID],
               let duration = playerItems[currentID]?.duration.seconds,

@@ -1,4 +1,4 @@
-# Shorts (iOS) — v0.1.11
+# Shorts (iOS) — v0.1.12
 
 Cliente iOS nativo (SwiftUI) de videos cortos verticales para Enrique:
 pager a pantalla completa estilo X (llenar = recortar, cero franjas),
@@ -10,12 +10,16 @@ con dos fuentes detrás de la interfaz (`ShortSource`):
   respaldo de reproducción por vídeo (v0.1.6) — y los
   comentarios, el «me gusta», el guardado y las suscripciones
   de **sousvide** (CT 224).
-- **Instagram Reels** (v0.1.11), de la cuenta secundaria, a través
+- **Instagram Reels** (v0.1.11/12), de la cuenta secundaria, a través
   de **PuenteReels** (CT 232, `igpuente`, `10.5.6.244:8787`,
-  publicado como `https://igbridge.myhosts.work`): la app solo lee
-  su `GET /feed` con Bearer token. Es solo lectura (sin like,
-  comentarios, seguir ni guardados) y el puente refresca su caché
-  2–4 veces al día por su cuenta.
+  publicado como `https://igbridge.myhosts.work`): la app lee su
+  `GET /feed` (caché inicial + páginas siguientes en directo con
+  `?cursor=`), `GET /comments` y `POST /like` con Bearer token. Se
+  pueden leer comentarios y dar/quitar me gusta; no se publican
+  comentarios ni se sigue/guarda ni se busca. El puente refresca su
+  caché inicial 2–4 veces al día y las páginas extra se piden al
+  hacer scroll (5 reels por página, como Instagram), sin descargar
+  vídeos al servidor.
 
 (La fuente de Instagram antigua —CT 225, `igbridge` con instagrapi—
 se eliminó en v0.1.10; las secciones históricas de este documento
@@ -103,16 +107,19 @@ la señal de cada visionado al cambiar de short, como su
 reproductor web. «Siguiendo» = suscripciones de sousvide filtradas
 a shorts; «Buscar» = búsqueda de sousvide filtrada a shorts.
 
-## Instagram y el puente nuevo (CT 232) — v0.1.11
+## Instagram y el puente nuevo (CT 232) — v0.1.11/12
 
 Arquitectura: **PuenteReels** (carpeta `/root/oc-apps/igpuente`)
 corre en su CT 232 (`igpuente`, `10.5.6.244`) como servicio systemd
 (`puentereels.service`). Lee el feed GraphQL de Reels de la cuenta
 secundaria con cookies capturadas a mano, sale por un proxy HTTP
 fail-closed, respeta cadencia/topes/backoff/kill-switch y sirve una
-caché local en `GET /feed` (20 reels por lote, refresco 2–4 veces al
-día). La app **no** habla con Instagram ni guarda cookies: solo lee
-`GET /feed` del puente con su Bearer token (configurable en Ajustes →
+caché local en `GET /feed` (unos 15–20 reels por lote, refresco 2–4
+veces al día) y, desde v0.1.12, páginas siguientes en directo con
+`GET /feed?cursor=…` (5 reels por página pedidos al hacer scroll, sin
+descargar vídeos al servidor), además de `GET /comments` y
+`POST /like`. La app **no** habla con Instagram ni guarda cookies: solo
+llama al puente con su Bearer token (configurable en Ajustes →
 «Instagram (puente)»; por defecto `https://igbridge.myhosts.work`,
 Caddy del CT 208 hacia `10.5.6.244:8787`).
 
@@ -124,6 +131,7 @@ Contrato que consume `BridgeClient` (`Shorts/Sources/BridgeClient.swift`):
   "generated_at": "2026-12-28T00:07:47Z",
   "expires_at": "2026-12-28T06:07:47Z",
   "stale": false,
+  "next_cursor": "…opaco…",
   "items": [
     {
       "id": "4061719755286293595",
@@ -133,22 +141,25 @@ Contrato que consume `BridgeClient` (`Shorts/Sources/BridgeClient.swift`):
       "caption": "texto",
       "permalink": "https://www.instagram.com/reel/…/",
       "duration_seconds": 0.0,
-      "published_at": "2026-12-27T23:39:48Z"
+      "published_at": "2026-12-27T23:39:48Z",
+      "like_count": 1128,
+      "comment_count": 9,
+      "liked": false
     }
   ]
 }
 ```
 
-- **Solo lectura:** el puente no expone like, comentarios, seguir ni
-  guardados; `InstagramShortsSource` declara esas capacidades en
-  falso y la interfaz oculta sus botones. En Instagram quedan
-  Para ti, Siguiendo (el mismo feed del puente), Ajustes,
-  Compartir, Descargar y el modo de encaje. Buscar y Guardados son
-  solo de YouTube.
+- **Lectura + like/unlike + comentarios:** el puente expone like/unlike
+  y lectura de comentarios paginada; no publica comentarios ni
+  sigue/guarda ni busca. La interfaz oculta Seguir/Guardar y las
+  pestañas Buscar/Guardados en Instagram; quedan Para ti, Siguiendo
+  (el mismo feed paginado), Ajustes, Compartir, Descargar y encaje.
 - **Sin sesión en la app:** `availability()` consulta `GET /status`
   y distingue `ok`/`degradado` con caché, `sesion_caida`,
-  `detenido`/kill-switch y caché vacía; el feed nunca dispara
-  llamadas a Instagram.
+  `detenido`/kill-switch y caché vacía. Las páginas extra del feed, los
+  comentarios y los likes sí son llamadas en directo al puente,
+  sujetas al mismo proxy, cadencia, tope diario y hard-stop.
 - **URLs de CDN caducan:** si falla la reproducción, el piso 1 de la
   escalera vuelve a pedir `/feed` por si la URL se renovó en la
   última carga; la app tolera `stale: true`.
@@ -602,6 +613,15 @@ suele quedarse por debajo — la app no le pedía el máximo
   shortsdata, la cadena TubeHaus→sousvide, likes/
   comentarios en sousvide, el audio ORIGINAL e Instagram
   quedan exactamente como estaban.
+
+## v0.1.12 (2026-12-28) — likes, comentarios y scroll infinito en Instagram
+
+- **Like real en Instagram:** `BridgeClient.setLiked(id:liked:)` llama a `POST /like` de PuenteReels (mutación like/unlike autorizada en el puente). El corazón del riel vuelve a aparecer en Instagram (`supportsLikes = true`). Doble toque en **cualquier punto** de la pantalla = me gusta (ya no salta ±10 s por tercios; se mantiene el sostenido 2× para acelerar y el toque simple para pausar).
+- **Comentarios legibles:** `GET /comments?id=<pk>&cursor=` en PuenteReels (GraphQL de comentarios con paginación) y `InstagramShortsSource.comments(_:cursor:)`; la hoja de comentarios ya lista autores, texto, likes y antigüedad, sin publicar (solo lectura). El número de comentarios sale de `comment_count` del feed.
+- **Scroll infinito en directo (sin cachear cientos):** `/feed` devuelve los primeros ~20 reels y un `next_cursor`; al acercarse al final, la app pide `GET /feed?cursor=...` y el puente consulta en ese momento la siguiente página de Instagram (5 reels), con el mismo proxy, cadencia, tope diario y hard-stop. El servidor no descarga los vídeos: solo guarda metadatos/URLs y la app reproduce el MP4 directo del CDN.
+- **Secuencia fotograma a fotograma:** al arrastrar la barra de progreso el video se pausa y hace seek continuo con el dedo (se ve cada fotograma); en pausa siguen los botones ±1 fotograma. `ShortPlayerPool.beginScrub/endScrub` pausan y reanudan si estaba sonando.
+- **Contrato del feed ampliado:** cada ítem trae `like_count`, `comment_count` y `liked`; el cliente tolera que falten (caché vieja o respuesta antigua).
+- **Version 0.1.12 (build 13).**
 
 ## v0.1.11 (2026-12-28) — vuelve Instagram con el puente nuevo (PuenteReels, solo lectura)
 
