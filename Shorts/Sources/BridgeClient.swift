@@ -85,6 +85,18 @@ enum BridgeError: Error {
                 return "El puente de Instagram está detenido (kill-switch)."
             case "no_autorizado":
                 return "El token del puente de Instagram no es válido. Revísalo en Ajustes."
+            case "ocupado":
+                return "El puente está atendiendo otra petición; inténtalo de nuevo en un momento."
+            case "sesion_caida":
+                return "La sesión de Instagram del puente caducó o Meta pidió una verificación. Hay que recapturar las cookies a mano."
+            case "circuito_abierto":
+                return "El puente está en pausa temporal tras errores; espera un momento."
+            case "tope_diario":
+                return "Se alcanzó el límite diario de llamadas a Instagram."
+            case "media_invalido":
+                return "El identificador del reel no es válido."
+            case "upstream_error", "network_error":
+                return message.isEmpty ? "Instagram no respondió correctamente." : message
             default:
                 return message.isEmpty ? "El puente de Instagram respondió con un error (\(code))." : message
             }
@@ -147,19 +159,22 @@ struct BridgeStatus: Decodable {
 }
 
 /// `GET /feed` de PuenteReels: la caché local de Reels de la cuenta
-/// secundaria. Solo lectura; no hay endpoints de like, guardar,
-/// comentarios ni seguir.
+/// secundaria (con `next_cursor` para páginas siguientes en directo).
+/// También existen `GET /comments` y `POST /like`; no hay publicar
+/// comentarios, guardar, seguir ni buscar.
 struct BridgeFeedResponse: Decodable {
     let schemaVersion: Int?
     let generatedAt: String?
     let expiresAt: String?
     let stale: Bool?
+    let nextCursor: String?
     let items: [BridgeFeedItem]
 }
 
 struct BridgeAuthor: Decodable {
     let username: String
     let displayName: String?
+    let avatarUrl: String?
 }
 
 struct BridgeFeedItem: Decodable {
@@ -171,11 +186,42 @@ struct BridgeFeedItem: Decodable {
     let permalink: String?
     let durationSeconds: Double?
     let publishedAt: String?
+    let likeCount: Int?
+    let commentCount: Int?
+    let liked: Bool?
+}
+
+struct BridgeCommentsResponse: Decodable {
+    let comments: [BridgeComment]
+    let nextCursor: String?
+    let disabled: Bool?
+    let totalCount: Int?
+}
+
+struct BridgeComment: Decodable {
+    let id: String
+    let text: String
+    let createdAt: String?
+    let likeCount: Int?
+    let isPinned: Bool?
+    let user: BridgeAuthor
+}
+
+struct BridgeLikeResponse: Decodable {
+    let id: String
+    let liked: Bool
 }
 
 private struct BridgeErrorBody: Decodable {
     let error: String
     let message: String?
+}
+
+private struct AnyEncodableBox: Encodable {
+    let value: any Encodable
+    func encode(to encoder: Encoder) throws {
+        try value.encode(to: encoder)
+    }
 }
 
 /// Cliente HTTP del puente: token Bearer en cada llamada, solo GET
@@ -199,27 +245,63 @@ actor BridgeClient {
         try await request(path: "/status")
     }
 
-    func feed() async throws -> BridgeFeedResponse {
-        try await request(path: "/feed")
+    func feed(cursor: String? = nil) async throws -> BridgeFeedResponse {
+        var query: [URLQueryItem] = []
+        if let cursor, !cursor.isEmpty {
+            query.append(URLQueryItem(name: "cursor", value: cursor))
+        }
+        return try await request(method: "GET", path: "/feed", query: query)
+    }
+
+    func comments(id: String, cursor: String? = nil) async throws -> BridgeCommentsResponse {
+        var query = [URLQueryItem(name: "id", value: id)]
+        if let cursor, !cursor.isEmpty {
+            query.append(URLQueryItem(name: "cursor", value: cursor))
+        }
+        return try await request(method: "GET", path: "/comments", query: query)
+    }
+
+    @discardableResult
+    func setLiked(id: String, liked: Bool) async throws -> Bool {
+        struct Body: Encodable {
+            let id: String
+            let liked: Bool
+        }
+        let response: BridgeLikeResponse = try await request(
+            method: "POST",
+            path: "/like",
+            body: Body(id: id, liked: liked)
+        )
+        return response.liked
     }
 
     // MARK: - Núcleo
 
-    private func request<T: Decodable>(path: String) async throws -> T {
+    private func request<T: Decodable>(
+        method: String = "GET",
+        path: String,
+        query: [URLQueryItem] = [],
+        body: (any Encodable)? = nil
+    ) async throws -> T {
         guard var components = URLComponents(url: BridgeSettings.baseURL, resolvingAgainstBaseURL: false) else {
             throw BridgeError.transport("URL del puente inválida.")
         }
         components.path = path
+        if !query.isEmpty { components.queryItems = query }
         guard let url = components.url else {
             throw BridgeError.transport("URL del puente inválida.")
         }
         var urlRequest = URLRequest(url: url)
-        urlRequest.httpMethod = "GET"
+        urlRequest.httpMethod = method
         urlRequest.cachePolicy = .reloadIgnoringLocalCacheData
         urlRequest.setValue("application/json", forHTTPHeaderField: "Accept")
         let token = BridgeSettings.token
         if !token.isEmpty {
             urlRequest.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        if let body {
+            urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            urlRequest.httpBody = try JSONEncoder().encode(AnyEncodableBox(value: body))
         }
         let data: Data
         let response: URLResponse

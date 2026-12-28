@@ -2,23 +2,24 @@ import Foundation
 
 /// Fuente Instagram: los Reels de la cuenta secundaria de consumo a
 /// través de **PuenteReels** (CT 232, `igpuente`, 10.5.6.244:8787),
-/// el servicio de SOLO LECTURA que lee el feed GraphQL del cliente
-/// web con las cookies capturadas a mano en el CT, sale por proxy y
-/// sirve una caché local que se refresca 2–4 veces al día.
+/// el servicio que lee el feed GraphQL del cliente web con las cookies
+/// capturadas a mano en el CT, sale por proxy y sirve una caché local
+/// que se refresca 2–4 veces al día, además de comentarios y like/unlike.
 ///
 /// Esta fuente no habla con Instagram ni conoce sus tokens: solo lee
-/// `GET /feed` del puente con su Bearer token. El contrato del feed
-/// es `schema_version: 1` con `items[]` que ya traen `video_url`
-/// reproducible, portada, autor, texto, permalink, duración y fecha.
-/// No hay endpoints de like, guardar, comentarios ni seguir: el
-/// puente es de solo lectura por diseño, así que la interfaz oculta
-/// esas acciones en esta fuente (`supportsLikes` etc. = false).
+/// `GET /feed`, `GET /comments` y `POST /like` del puente con su
+/// Bearer token. El contrato del feed es `schema_version: 1` con
+/// `items[]` que ya traen `video_url` reproducible, portada, autor,
+/// texto, permalink, duración, fecha y contadores. Se pueden leer
+/// comentarios y dar/quitar me gusta en la cuenta secundaria; el
+/// puente no publica comentarios ni sigue/guarda ni busca, así que la
+/// interfaz oculta esas acciones (`supportsFollow` etc. = false).
 final class InstagramShortsSource: ShortSource {
     let id = "instagram"
     let displayName = "Instagram"
     let canPostComments = false
-    let supportsLikes = false
-    let supportsComments = false
+    let supportsLikes = true
+    let supportsComments = true
     let supportsFollow = false
     let supportsSaving = false
 
@@ -54,32 +55,34 @@ final class InstagramShortsSource: ShortSource {
     }
 
     func feedPage(cursor: String?) async throws -> ShortPage {
-        try await page()
+        try await page(cursor: cursor)
     }
 
     func followingPage(cursor: String?) async throws -> ShortPage {
         // El feed del puente ya es el feed de Reels de la cuenta
         // secundaria (cuentas seguidas + recomendaciones). La
-        // pestaña «Siguiendo» muestra ese mismo feed.
-        try await page()
+        // pestaña «Siguiendo» muestra ese mismo feed paginado.
+        try await page(cursor: cursor)
     }
 
     func feedPage(cursor: String?, fresh: Bool) async throws -> ShortPage {
-        // El puente sirve su caché local; la app no dispara
-        // recolecciones a Instagram. `fresh` no cambia nada.
-        try await page()
+        try await page(cursor: cursor)
     }
 
     func followingPage(cursor: String?, fresh: Bool) async throws -> ShortPage {
-        try await page()
+        try await page(cursor: cursor)
     }
 
-    private func page() async throws -> ShortPage {
+    private func page(cursor: String?) async throws -> ShortPage {
         do {
-            let response = try await bridge.feed()
+            // Sin cursor: la caché inicial del puente (unos 15-20
+            // reels). Con cursor: el puente pide en directo la
+            // siguiente página a Instagram, como el scroll de la
+            // app real (5 reels por página, sin precargar cientos).
+            let response = try await bridge.feed(cursor: cursor)
             return ShortPage(
                 items: response.items.map(Self.makeItem),
-                nextCursor: nil
+                nextCursor: response.nextCursor
             )
         } catch let error as BridgeError {
             throw ShortSourceError.message(error.userMessage)
@@ -107,7 +110,7 @@ final class InstagramShortsSource: ShortSource {
         }
     }
 
-    // MARK: - Acciones no soportadas (puente de solo lectura)
+    // MARK: - Like y comentarios (solo like/unlike y lectura)
 
     func markSeen(_ item: ShortItem) async {
         // Sin endpoint de «visto» en PuenteReels.
@@ -115,27 +118,42 @@ final class InstagramShortsSource: ShortSource {
 
     @discardableResult
     func setLiked(_ item: ShortItem, liked: Bool) async throws -> Int? {
-        throw ShortSourceError.message("El puente de Instagram es de solo lectura.")
+        do {
+            _ = try await bridge.setLiked(id: item.id, liked: liked)
+            return nil
+        } catch let error as BridgeError {
+            throw ShortSourceError.message(error.userMessage)
+        }
     }
 
     func setFollowing(_ item: ShortItem, following: Bool) async throws -> Bool {
-        throw ShortSourceError.message("El puente de Instagram es de solo lectura.")
+        throw ShortSourceError.message("El puente de Instagram no permite seguir desde la app.")
     }
 
     func comments(_ item: ShortItem, cursor: String?) async throws -> ShortCommentsPage {
-        ShortCommentsPage(comments: [], nextCursor: nil, disabled: true, totalCount: nil)
+        do {
+            let response = try await bridge.comments(id: item.id, cursor: cursor)
+            return ShortCommentsPage(
+                comments: response.comments.map(Self.makeComment),
+                nextCursor: response.nextCursor,
+                disabled: response.disabled ?? false,
+                totalCount: response.totalCount ?? item.commentCount
+            )
+        } catch let error as BridgeError {
+            throw ShortSourceError.message(error.userMessage)
+        }
     }
 
     func postComment(_ item: ShortItem, text: String) async throws -> ShortComment {
-        throw ShortSourceError.message("El puente de Instagram es de solo lectura.")
+        throw ShortSourceError.message("El puente de Instagram no permite publicar comentarios desde la app.")
     }
 
     func setSaved(_ item: ShortItem, saved: Bool) async throws {
-        throw ShortSourceError.message("El puente de Instagram es de solo lectura.")
+        throw ShortSourceError.message("El puente de Instagram no permite guardar desde la app.")
     }
 
     func savedPage(cursor: String?) async throws -> ShortPage {
-        throw ShortSourceError.message("El puente de Instagram es de solo lectura.")
+        throw ShortSourceError.message("El puente de Instagram no tiene guardados.")
     }
 
     static func makeItem(_ media: BridgeFeedItem) -> ShortItem {
@@ -148,17 +166,38 @@ final class InstagramShortsSource: ShortSource {
             channelID: media.author.username,
             channelName: channelName,
             channelHandle: media.author.username,
-            channelAvatarURL: nil,
+            channelAvatarURL: media.author.avatarUrl.flatMap(URL.init(string:)),
             thumbnailURL: media.coverUrl.flatMap(URL.init(string:)),
-            likeCount: nil,
-            commentCount: nil,
-            liked: false,
+            likeCount: media.likeCount,
+            commentCount: media.commentCount,
+            liked: media.liked ?? false,
             publishedAt: parseISO(media.publishedAt),
             following: nil,
             duration: media.durationSeconds,
             directVideoURL: media.videoUrl.flatMap(URL.init(string:)),
             shareURL: media.permalink.flatMap(URL.init(string:))
         )
+    }
+
+    static func makeComment(_ comment: BridgeComment) -> ShortComment {
+        let display = comment.user.displayName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let authorName = display.isEmpty ? comment.user.username : display
+        return ShortComment(
+            id: comment.id,
+            authorName: authorName,
+            authorAvatarURL: comment.user.avatarUrl.flatMap(URL.init(string:)),
+            text: comment.text,
+            likeCount: comment.likeCount,
+            publishedText: relativeText(fromISO: comment.createdAt),
+            isPinned: comment.isPinned ?? false
+        )
+    }
+
+    private static func relativeText(fromISO raw: String?) -> String? {
+        guard let raw, let date = parseISO(raw) else { return nil }
+        let relative = RelativeDateTimeFormatter()
+        relative.unitsStyle = .abbreviated
+        return relative.localizedString(for: date, relativeTo: Date())
     }
 
     private static func parseISO(_ raw: String?) -> Date? {
