@@ -814,15 +814,19 @@ mientras quedara otro canal con vídeos por servir.
 - **Riel de acciones**: me gusta con conteo (doble toque también),
   comentarios, compartir (hoja del sistema) y el alternador de
   encaje. Pie: avatar, canal, botón Seguir/Siguiendo y título.
-- **Pestañas**: Para ti, Siguiendo, Buscar (solo YouTube) y
-  Ajustes. Selector de fuente (YouTube/Instagram) flotando arriba
-  en las pestañas de pager.
+- **Pestañas**: Para ti, Siguiendo, Buscar y Guardados (estas dos
+  solo YouTube) y Ajustes. Selector de fuente (YouTube/Instagram)
+  flotando arriba en las pestañas de pager. En Instagram quedan
+  Para ti, Siguiendo (mismo feed de PuenteReels) y Ajustes; el riel
+  oculta like/comentarios/guardar porque el puente es de solo
+  lectura, y mantiene Compartir, Descargar y el modo de encaje.
 - **Dúo**: layout adaptativo por geometría real; el video sigue
   llenando desplegado y el riel se mantiene usable.
 - Progreso/historial: en YouTube se manda `played: true` al
   asentarse un short (historial de sousvide, como la hermana) y
-  NADA de posiciones (un short en bucle no tiene «donde ibas»);
-  en Instagram, `clip_seen`. Sin historial inventado.
+  NADA de posiciones (un short en bucle no tiene «donde ibas»). En
+  Instagram v0.1.11 no hay endpoint de «visto» en PuenteReels: no
+  se manda nada.
 
 ## Solo su dispositivo puede verificar
 
@@ -831,8 +835,11 @@ mientras quedara otro canal con vídeos por servir.
 - Un short multidoblaje arrancando en audio original.
 - El «me gusta» de un short reflejado en sousvide (lista LL) y el
   Seguir en sus suscripciones de sousvide.
-- Instagram: tras el login del puente, que el feed de reels
-  cargue, el like persista y un comentario publicado aparezca.
+- Instagram v0.1.11: en Ajustes → Instagram (puente), pegar URL y
+  token de PuenteReels (CT 232); al cambiar la burbuja a Instagram
+  deben cargar los reels de `/feed`, reproducirse desde el MP4
+  directo, compartirse y descargarse, sin like/comentarios/guardar
+  (botones ocultos). Buscar y Guardados no aparecen en Instagram.
 - El llenado estilo X en un short horizontal (recorte) y el modo
   Encajar con su fondo borroso.
 - v0.1.1 (interacción, todo lo que un CI no puede tocar): el
