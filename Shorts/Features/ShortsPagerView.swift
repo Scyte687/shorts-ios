@@ -297,6 +297,7 @@ private struct ShortCell: View {
     @EnvironmentObject private var pool: ShortsPlayerPool
     @EnvironmentObject private var chrome: ChromeController
     @EnvironmentObject private var downloads: DownloadCenter
+    @EnvironmentObject private var navigation: AppNavigation
     @State private var heartBurst = false
     @State private var showPausedIcon = false
     @State private var seekFlash: SeekFlash?
@@ -689,7 +690,7 @@ private struct ShortCell: View {
     }
 
     private var rail: some View {
-        VStack(spacing: 15) {
+        VStack(spacing: 12) {
             if supportsLikes {
                 railButton(
                     icon: item.liked ? "heart.fill" : "heart",
@@ -735,6 +736,33 @@ private struct ShortCell: View {
                 label: fillMode.isFill ? "Llenar" : "Encajar",
                 action: onToggleFill
             )
+            Divider()
+                .overlay(.white.opacity(0.35))
+                .frame(width: 28)
+            VStack(spacing: 7) {
+                ForEach(navigation.tabs) { tab in
+                    let active = navigation.selectedTab == tab.rawValue
+                    Button {
+                        navigation.select(tab)
+                    } label: {
+                        VStack(spacing: 2) {
+                            Image(systemName: tab.icon)
+                                .font(.system(size: 17, weight: .semibold))
+                            Text(tab.title)
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .foregroundStyle(active ? Color.white : Color.white.opacity(0.78))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(
+                            active ? Color.white.opacity(0.22) : Color.clear,
+                            in: Capsule()
+                        )
+                        .shadow(color: .black.opacity(0.5), radius: 4)
+                    }
+                    .accessibilityLabel(tab.title)
+                }
+            }
         }
     }
 
