@@ -1,18 +1,16 @@
 import SwiftUI
 
 /// La raíz: sesión de sousvide primero (sin ella no hay fuente de
-/// YouTube) y, dentro, las pestañas. El selector de fuente es una
-/// cabecera FIJA sobre todo el TabView (ítem 6): dos burbujas solo
-/// con el logo de cada plataforma (ítem 11), pegadas al borde
-/// físico superior (área segura ignorada, v0.1.2 P1-4) y visibles
-/// en todas las pestañas. Todo el cromo — selector y barra de
-/// pestañas — se auto-oculta tras ~3 s de reproducción (ítem 12,
-/// ver `ChromeController`).
+/// YouTube) y, dentro, las vistas de la app. El selector de fuente
+/// es una cabecera FIJA sobre todo el contenido (ítem 6): dos
+/// burbujas solo con el logo de cada plataforma (ítem 11), pegadas
+/// al borde físico superior. Todo el cromo — selector, riel de
+/// acciones y navegación — se auto-oculta tras ~3 s de reproducción.
 ///
-/// v0.1.11/12: vuelve la fuente Instagram (PuenteReels) con sus
-/// pestañas Para ti / Siguiendo / Ajustes; permite leer comentarios
-/// y dar/quitar me gusta. Buscar y Guardados siguen siendo solo de
-/// YouTube (el puente no tiene búsqueda ni guardados).
+/// v0.1.13: la barra inferior del sistema (Para ti / Siguiendo /
+/// Ajustes) desaparece; sus botones pasan al riel derecho del pager
+/// y se ocultan con el cromo. En pantallas sin pager (Ajustes,
+/// Buscar, Guardados) queda un riel lateral compacto para volver.
 struct RootView: View {
     @EnvironmentObject private var session: SessionStore
 
@@ -20,8 +18,8 @@ struct RootView: View {
     @State private var instagram = InstagramShortsSource()
     @StateObject private var chrome = ChromeController()
     @StateObject private var downloads = DownloadCenter()
+    @StateObject private var navigation = AppNavigation()
     @AppStorage("activeSourceID") private var activeSourceID = "youtube"
-    @State private var selectedTab = 0
 
     var body: some View {
         Group {
@@ -54,52 +52,24 @@ struct RootView: View {
     private func main(youtube: YouTubeShortsSource) -> some View {
         let source: ShortSource = activeIsYouTube ? youtube : instagram
         return ZStack(alignment: .top) {
-            TabView(selection: $selectedTab) {
-                PagerHostView(source: source, mode: .feed)
-                    .id(source.id + ".feed")
-                    .tabItem { Label("Para ti", systemImage: "play.fill") }
-                    .tag(0)
-
-                PagerHostView(source: source, mode: .following)
-                    .id(source.id + ".following")
-                    .tabItem { Label("Siguiendo", systemImage: "person.2.fill") }
-                    .tag(1)
-
-                if activeIsYouTube {
+            Group {
+                switch navigation.selectedTab {
+                case AppTab.following.rawValue:
+                    PagerHostView(source: source, mode: .following)
+                        .id(source.id + ".following")
+                case AppTab.search.rawValue where activeIsYouTube:
                     SearchShortsView(source: youtube)
-                        .tabItem { Label("Buscar", systemImage: "magnifyingglass") }
-                        .tag(2)
-                }
-
-                if activeIsYouTube {
+                case AppTab.saved.rawValue where activeIsYouTube:
                     SavedShortsView(source: source)
                         .id(source.id + ".saved")
-                        .tabItem { Label("Guardados", systemImage: "bookmark.fill") }
-                        .tag(3)
-                }
-
-                SettingsView()
-                    .tabItem { Label("Ajustes", systemImage: "gearshape.fill") }
-                    .tag(4)
-            }
-            .tint(.white)
-            .toolbar(chrome.visible ? .visible : .hidden, for: .tabBar)
-            .animation(.easeInOut(duration: 0.25), value: chrome.visible)
-            .onChange(of: selectedTab) { _, tab in
-                // Fuera de los pagers no hay nada que esconder:
-                // cromo fijo. La raíz es la ÚNICA que declara el
-                // contexto de pestaña (P2 de v0.1.4).
-                chrome.setPagerContext(tab == 0 || tab == 1)
-            }
-            .onChange(of: activeSourceID) { _, _ in
-                // Buscar (2) y Guardados (3) solo existen en
-                // YouTube: si el cambio de fuente ocurre ahí, se
-                // vuelve a «Para ti» para no quedar en una
-                // pestaña sin vista.
-                if selectedTab == 2 || selectedTab == 3 {
-                    selectedTab = 0
+                case AppTab.settings.rawValue:
+                    SettingsView()
+                default:
+                    PagerHostView(source: source, mode: .feed)
+                        .id(source.id + ".feed")
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             sourcePicker
                 // P1-4 (v0.1.2): pegado al borde FÍSICO superior.
@@ -112,6 +82,10 @@ struct RootView: View {
                 .opacity(chrome.visible ? 1 : 0)
                 .allowsHitTesting(chrome.visible)
                 .animation(.easeInOut(duration: 0.25), value: chrome.visible)
+
+            if navigation.selectedTab >= AppTab.search.rawValue {
+                screenNavigationRail
+            }
 
             if let toast = downloads.toast {
                 VStack {
@@ -130,6 +104,25 @@ struct RootView: View {
         }
         .environmentObject(chrome)
         .environmentObject(downloads)
+        .environmentObject(navigation)
+        .onAppear {
+            navigation.configure(isYouTube: activeIsYouTube)
+            chrome.setPagerContext(navigation.selectedTab == AppTab.feed.rawValue
+                || navigation.selectedTab == AppTab.following.rawValue)
+        }
+        .onChange(of: navigation.selectedTab) { _, tab in
+            // Fuera de los pagers no hay nada que esconder:
+            // cromo fijo. La raíz es la ÚNICA que declara el
+            // contexto de pestaña (P2 de v0.1.4).
+            chrome.setPagerContext(tab == AppTab.feed.rawValue
+                || tab == AppTab.following.rawValue)
+        }
+        .onChange(of: activeSourceID) { _, _ in
+            // Buscar (2) y Guardados (3) solo existen en
+            // YouTube: configure vuelve a «Para ti» si la
+            // pestaña actual no aplica a la fuente nueva.
+            navigation.configure(isYouTube: activeIsYouTube)
+        }
     }
 
     // MARK: - Selector de fuente (solo logos, ítem 11)
@@ -158,5 +151,35 @@ struct RootView: View {
                 .background(isActive ? Color.white : Color.clear, in: Capsule())
         }
         .accessibilityLabel(id == "youtube" ? "YouTube" : "Instagram")
+    }
+
+    // MARK: - Navegación lateral en pantallas sin pager
+
+    private var screenNavigationRail: some View {
+        VStack(spacing: 8) {
+            ForEach(navigation.tabs) { tab in
+                let active = navigation.selectedTab == tab.rawValue
+                Button {
+                    navigation.select(tab)
+                } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: tab.icon)
+                            .font(.system(size: 17, weight: .semibold))
+                        Text(tab.title)
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .foregroundStyle(active ? Color.black : Color.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .background(active ? Color.white : Color.clear, in: Capsule())
+                }
+                .accessibilityLabel(tab.title)
+            }
+        }
+        .padding(6)
+        .background(.ultraThinMaterial, in: Capsule())
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+        .padding(.trailing, 10)
+        .padding(.top, 70)
     }
 }
