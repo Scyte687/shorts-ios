@@ -300,7 +300,7 @@ private struct BridgeSection: View {
         } header: {
             Text("Instagram (puente)")
         } footer: {
-            Text("El puente vive en el CT 232 (igpuente) con la sesión de tu cuenta secundaria capturada a mano; sirve una caché de Reels que se refresca 2–4 veces al día y permite leer comentarios y dar/quitar me gusta en esa cuenta. No publica comentarios ni sigue/guarda desde la app. El inicio de sesión no se hace desde la app.\n\nLa URL y el token se guardan una vez y quedan: sobreviven a los cambios de fuente y a los reinicios. Deja el campo del token vacío para conservar el guardado; solo se reemplaza si escribes uno nuevo.")
+            Text("El puente vive en el CT 232 (igpuente) con la sesión de tu cuenta secundaria capturada a mano; sirve una caché de Reels que se refresca 2–4 veces al día y permite leer comentarios, dar/quitar me gusta y seguir/dejar de seguir canales en esa cuenta. No publica comentarios ni guarda desde la app. El inicio de sesión no se hace desde la app.\n\nLa URL y el token se guardan una vez y quedan: sobreviven a los cambios de fuente y a los reinicios. Deja el campo del token vacío para conservar el guardado; solo se reemplaza si escribes uno nuevo.")
         }
         .onAppear { reloadFields() }
     }
