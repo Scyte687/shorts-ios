@@ -1,8 +1,8 @@
-# Shorts (iOS) — v0.1.10
+# Shorts (iOS) — v0.1.11
 
 Cliente iOS nativo (SwiftUI) de videos cortos verticales para Enrique:
 pager a pantalla completa estilo X (llenar = recortar, cero franjas),
-con una sola fuente detrás de la interfaz (`ShortSource`):
+con dos fuentes detrás de la interfaz (`ShortSource`):
 
 - **YouTube Shorts**, compuesta de sus dos servidores (ver la
   evaluación abajo): el feed y la reproducción HLS salen de
@@ -10,11 +10,17 @@ con una sola fuente detrás de la interfaz (`ShortSource`):
   respaldo de reproducción por vídeo (v0.1.6) — y los
   comentarios, el «me gusta», el guardado y las suscripciones
   de **sousvide** (CT 224).
+- **Instagram Reels** (v0.1.11), de la cuenta secundaria, a través
+  de **PuenteReels** (CT 232, `igpuente`, `10.5.6.244:8787`,
+  publicado como `https://igbridge.myhosts.work`): la app solo lee
+  su `GET /feed` con Bearer token. Es solo lectura (sin like,
+  comentarios, seguir ni guardados) y el puente refresca su caché
+  2–4 veces al día por su cuenta.
 
-(La fuente de Instagram que tuvo hasta v0.1.9 se eliminó en
-v0.1.10: ver la nota de esa ronda abajo; las secciones
-históricas de este documento la siguen mencionando porque
-describen aquellas versiones.)
+(La fuente de Instagram antigua —CT 225, `igbridge` con instagrapi—
+se eliminó en v0.1.10; las secciones históricas de este documento
+la siguen mencionando porque describen aquellas versiones. La
+fuente nueva de v0.1.11 no usa esa API privada desde la app.)
 
 Se firma en FlareStore con su certificado, como las hermanas
 (sousvide-ios, tubehaus-music). Molde idéntico: XcodeGen
@@ -97,7 +103,57 @@ la señal de cada visionado al cambiar de short, como su
 reproductor web. «Siguiendo» = suscripciones de sousvide filtradas
 a shorts; «Buscar» = búsqueda de sousvide filtrada a shorts.
 
-## Instagram y el puente (CT 225)
+## Instagram y el puente nuevo (CT 232) — v0.1.11
+
+Arquitectura: **PuenteReels** (carpeta `/root/oc-apps/igpuente`)
+corre en su CT 232 (`igpuente`, `10.5.6.244`) como servicio systemd
+(`puentereels.service`). Lee el feed GraphQL de Reels de la cuenta
+secundaria con cookies capturadas a mano, sale por un proxy HTTP
+fail-closed, respeta cadencia/topes/backoff/kill-switch y sirve una
+caché local en `GET /feed` (20 reels por lote, refresco 2–4 veces al
+día). La app **no** habla con Instagram ni guarda cookies: solo lee
+`GET /feed` del puente con su Bearer token (configurable en Ajustes →
+«Instagram (puente)»; por defecto `https://igbridge.myhosts.work`,
+Caddy del CT 208 hacia `10.5.6.244:8787`).
+
+Contrato que consume `BridgeClient` (`Shorts/Sources/BridgeClient.swift`):
+
+```json
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-28T00:07:47Z",
+  "expires_at": "2026-12-28T06:07:47Z",
+  "stale": false,
+  "items": [
+    {
+      "id": "4061719755286293595",
+      "video_url": "https://…/video.mp4",
+      "cover_url": "https://…/cover.jpg",
+      "author": {"username": "autor", "display_name": "Autor"},
+      "caption": "texto",
+      "permalink": "https://www.instagram.com/reel/…/",
+      "duration_seconds": 0.0,
+      "published_at": "2026-12-27T23:39:48Z"
+    }
+  ]
+}
+```
+
+- **Solo lectura:** el puente no expone like, comentarios, seguir ni
+  guardados; `InstagramShortsSource` declara esas capacidades en
+  falso y la interfaz oculta sus botones. En Instagram quedan
+  Para ti, Siguiendo (el mismo feed del puente), Ajustes,
+  Compartir, Descargar y el modo de encaje. Buscar y Guardados son
+  solo de YouTube.
+- **Sin sesión en la app:** `availability()` consulta `GET /status`
+  y distingue `ok`/`degradado` con caché, `sesion_caida`,
+  `detenido`/kill-switch y caché vacía; el feed nunca dispara
+  llamadas a Instagram.
+- **URLs de CDN caducan:** si falla la reproducción, el piso 1 de la
+  escalera vuelve a pedir `/feed` por si la URL se renovó en la
+  última carga; la app tolera `stale: true`.
+
+## Instagram y el puente antiguo (CT 225, histórico hasta v0.1.9)
 
 Arquitectura: la app habla con un servicio pequeño (`ig-bridge`,
 Python + instagrapi 3.2.26) que corre en su propio CT (225,
@@ -546,6 +602,15 @@ suele quedarse por debajo — la app no le pedía el máximo
   shortsdata, la cadena TubeHaus→sousvide, likes/
   comentarios en sousvide, el audio ORIGINAL e Instagram
   quedan exactamente como estaban.
+
+## v0.1.11 (2026-12-28) — vuelve Instagram con el puente nuevo (PuenteReels, solo lectura)
+
+- **Fuente Instagram restaurada** (`Shorts/Sources/InstagramShortsSource.swift`) contra el puente nuevo del CT 232: `GET /feed` con Bearer token, contrato `schema_version: 1` (video_url, cover_url, author, caption, permalink, duration_seconds, published_at). Sin like/comentarios/seguir/guardar: la interfaz oculta esos botones mediante `supportsLikes/supportsComments/supportsFollow/supportsSaving` del protocolo `ShortSource`; en Instagram quedan Para ti, Siguiendo, Ajustes, Compartir, Descargar y encaje. Buscar y Guardados siguen solo en YouTube.
+- **`BridgeClient.swift` reescrito** para PuenteReels: `BridgeSettings` (URL por defecto `https://igbridge.myhosts.work`, token en Keychain), decodificación snake_case de `/status` y `/feed`, errores del puente (`cache_vacia`, `kill_switch`, `no_autorizado`, HTTP/transporte) en español. Sin endpoints de escritura.
+- **Selector de fuente** de vuelta en `RootView` (dos burbujas solo con logo, cabecera fija que se auto-oculta con el cromo); al cambiar a Instagram se vuelve a «Para ti» si estaba en Buscar/Guardados. La sección «Instagram (puente)» vuelve a Ajustes con comprobación de estado adaptada al `/status` nuevo (caché, sesión caída, kill-switch).
+- **Escalera de reproducción:** intento 0 usa el MP4 directo del feed; si falla, el intento 1 relee `/feed` por si la URL firmada del CDN se renovó. `progressiveDownloadURL` usa el MP4 directo; `published_at` se parsea a `Date`.
+- **YouTube intacto** (TubeHaus→sousvide, HLS máxima calidad, audio original, mezcla del Siguiendo, aprendizaje, búsqueda, guardados, likes/comentarios). `ShortsFeedModel` recupera el agotado tras la primera página también en el «Para ti» de Instagram (feed finito) y el mapeo de `BridgeError`.
+- **Infra:** Caddy del CT 208 publica `https://igbridge.myhosts.work` → `10.5.6.244:8787` (DNS A creado en Cloudflare); el puente sigue siendo de solo lectura y con token.
 
 ## v0.1.10 (2026-12-19) — fuera Instagram: la app queda solo con YouTube
 
