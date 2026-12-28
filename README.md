@@ -1,4 +1,4 @@
-# Shorts (iOS) — v0.1.12
+# Shorts (iOS) — v0.1.13
 
 Cliente iOS nativo (SwiftUI) de videos cortos verticales para Enrique:
 pager a pantalla completa estilo X (llenar = recortar, cero franjas),
@@ -10,16 +10,16 @@ con dos fuentes detrás de la interfaz (`ShortSource`):
   respaldo de reproducción por vídeo (v0.1.6) — y los
   comentarios, el «me gusta», el guardado y las suscripciones
   de **sousvide** (CT 224).
-- **Instagram Reels** (v0.1.11/12), de la cuenta secundaria, a través
+- **Instagram Reels** (v0.1.11–13), de la cuenta secundaria, a través
   de **PuenteReels** (CT 232, `igpuente`, `10.5.6.244:8787`,
   publicado como `https://igbridge.myhosts.work`): la app lee su
   `GET /feed` (caché inicial + páginas siguientes en directo con
-  `?cursor=`), `GET /comments` y `POST /like` con Bearer token. Se
-  pueden leer comentarios y dar/quitar me gusta; no se publican
-  comentarios ni se sigue/guarda ni se busca. El puente refresca su
-  caché inicial 2–4 veces al día y las páginas extra se piden al
-  hacer scroll (5 reels por página, como Instagram), sin descargar
-  vídeos al servidor.
+  `?cursor=`), `GET /comments`, `POST /like` y `POST /follow` con
+  Bearer token. Se pueden leer comentarios, dar/quitar me gusta y
+  seguir/dejar de seguir canales; no se publican comentarios ni se
+  guarda ni se busca. El puente refresca su caché inicial 2–4 veces
+  al día y las páginas extra se piden al hacer scroll (5 reels por
+  página, como Instagram), sin descargar vídeos al servidor.
 
 (La fuente de Instagram antigua —CT 225, `igbridge` con instagrapi—
 se eliminó en v0.1.10; las secciones históricas de este documento
@@ -613,6 +613,14 @@ suele quedarse por debajo — la app no le pedía el máximo
   shortsdata, la cadena TubeHaus→sousvide, likes/
   comentarios en sousvide, el audio ORIGINAL e Instagram
   quedan exactamente como estaban.
+
+## v0.1.13 (2026-12-28) — comentarios rápidos, seguir canales y navegación en el riel derecho
+
+- **Comentarios más rápidos:** el puente usa un espaciado interactivo corto (~1,5 s + jitter ≤0,9 s) para gestos de la app, no re-verifica el proxy si se verificó hace <60 s y cachea cada página de comentarios 15 min; la app además cachea en memoria 2 min por reel/página. La primera apertura queda ~2 s y las siguientes son instantáneas.
+- **Seguir/dejar de seguir canales en Instagram:** `POST /follow` en PuenteReels (mutaciones allowlisted `usePolarisFollowMutation` / `...UnfollowMutation`) y `InstagramShortsSource.supportsFollow = true`; vuelve el botón Seguir/Siguiendo del pie, usando el `id` del autor y `author.following` del feed; la caché del puente se actualiza al confirmar.
+- **Adiós barra inferior:** `RootView` ya no usa `TabView`/barra de pestañas. Los botones **Para ti / Siguiendo / Ajustes** (y Buscar/Guardados en YouTube) pasan al riel derecho del pager, con el mismo fundido del cromo a los ~3 s. En pantallas sin pager (Ajustes/Buscar/Guardados) hay un riel lateral compacto para volver.
+- **Contrato del feed:** `author` añade `id`, `avatar_url` y `following`; el cliente tolera que falten en cachés antiguas.
+- **Versión 0.1.13 (build 14).**
 
 ## v0.1.12 (2026-12-28) — likes, comentarios y scroll infinito en Instagram
 
