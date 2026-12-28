@@ -60,31 +60,31 @@ final class InstagramShortsSource: ShortSource {
     }
 
     func feedPage(cursor: String?) async throws -> ShortPage {
-        try await page(cursor: cursor)
+        try await page(cursor: cursor, fresh: cursor == nil)
     }
 
     func followingPage(cursor: String?) async throws -> ShortPage {
         // El feed del puente ya es el feed de Reels de la cuenta
         // secundaria (cuentas seguidas + recomendaciones). La
         // pestaña «Siguiendo» muestra ese mismo feed paginado.
-        try await page(cursor: cursor)
+        try await page(cursor: cursor, fresh: cursor == nil)
     }
 
     func feedPage(cursor: String?, fresh: Bool) async throws -> ShortPage {
-        try await page(cursor: cursor)
+        try await page(cursor: cursor, fresh: fresh)
     }
 
     func followingPage(cursor: String?, fresh: Bool) async throws -> ShortPage {
-        try await page(cursor: cursor)
+        try await page(cursor: cursor, fresh: fresh)
     }
 
-    private func page(cursor: String?) async throws -> ShortPage {
+    private func page(cursor: String?, fresh: Bool) async throws -> ShortPage {
         do {
-            // Sin cursor: la caché inicial del puente (unos 15-20
-            // reels). Con cursor: el puente pide en directo la
-            // siguiente página a Instagram, como el scroll de la
-            // app real (5 reels por página, sin precargar cientos).
-            let response = try await bridge.feed(cursor: cursor)
+            // `fresh` pide al puente el siguiente tramo de su
+            // rotación persistida (así iPhone/iPad/recarga reciben
+            // reels distintos); el cursor "next" sigue con el tramo
+            // siguiente en directo, sin descargar cientos de golpe.
+            let response = try await bridge.feed(cursor: cursor, fresh: fresh)
             return ShortPage(
                 items: response.items.map(Self.makeItem),
                 nextCursor: response.nextCursor
